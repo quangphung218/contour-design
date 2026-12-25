@@ -4302,6 +4302,34 @@ Object.assign(CASES, {
         await until(async () => (await s.changes()) === 0, `${label}: discarded`);
       }
     }
+    // The new HTML has the id of the card twice, so the answer does not tell
+    // where the card is. The HTML typed on is still made from that Save: not
+    // from the page that the agent wrote back, nor from the one with no image.
+    const name = 'an id that is there twice';
+    const [plain, twice] = ['<h2>', '<h2 data-od-id="x">'].map((h2) => card.replace('class="card"', 'class="card" data-od-id="x"').replace('<h2>', h2));
+    const page = twinPage(false).replace(card, plain);
+    s.write('index.html', page);
+    await s.frame.locator('main div[data-od-id=x]').waitFor();
+    await s.settled();
+    await typeHtml('main .card', 'div', twice, { x: 4, y: 4 });
+    const saving = await s.hold(/\/source-edits$/);
+    await s.id('manual-save').click();
+    await saving.sent();
+    await s.view('html');
+    await s.id('manual-html').fill(twice.replace('<h2 ', '<h2 title="two" '));
+    await s.all(false);
+    await s.pick('main img', 'img');
+    saving.release();
+    await s.has('<h2 data-od-id="x">');
+    await s.settled();
+    s.write('index.html', page);
+    await until(async () => (await s.frame.locator('main h2:not([data-od-id])').count()) === 1, `${name}: the agent's page`);
+    await s.settled();
+    await removeImage();
+    await s.settled();
+    const left = s.file();
+    const status = await save();
+    if (status !== 409 || s.file() !== left) wrong.push(`${name}: ${status}`);
     assert.deepEqual(wrong, [], 'written over a change made after the HTML');
   },
 
