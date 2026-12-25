@@ -1151,6 +1151,19 @@ Element.prototype.getBoundingClientRect = function () {
     await s.page.mouse.up();
     await sleep(200);
     assert.deepEqual([await s.css('#head', 'font-size'), await s.changes()], [`${marks[b]}px`, 1], 'changed after Esc');
+    // The AI writes the page while a size is dragged: letting go sets nothing.
+    await s.id('manual-discard').click();
+    await until(async () => (await s.css('#head', 'font-size')) === '38px', 'discarded');
+    await s.drag('font-size', 50, true);
+    await until(async () => (await s.css('#head', 'font-size')) !== '38px', 'dragged');
+    s.write('index.html', page.replace('10 USD', '12 USD'));
+    await s.frame.getByText('12 USD').waitFor();
+    await s.settled();
+    await s.page.mouse.up();
+    await sleep(200);
+    assert.deepEqual([await s.css('#head', 'font-size'), await s.changes()], ['38px', 0], 'set on the page loaded anew');
+    await s.slide('font-size', marks[b]);
+    await until(async () => (await s.changes()) === 1, 'a size again');
     // The keys: from mark to mark, by one pixel, and to the ends.
     await size.focus();
     const key = async (name, want) => {
