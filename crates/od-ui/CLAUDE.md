@@ -25,6 +25,8 @@ those tests' doc comments.
 - Shell and config: `../od-ui-core/src/shell.rs:Shell::save_config`, `Shell::reload_config`, `Shell::add_recent_dir`.
 - Studio: `../od-ui-studio/src/studio.rs:StudioCtx::send`, `StudioCtx::attach`, `StudioCtx::follow_moves`.
 - Tasks: `../od-ui-core/src/tasks.rs:Tasks::spawn_then`, `detached`.
+- Edit mode: `../od-ui-studio/src/edit_strip.rs:EditStrip` (the strip under the page, #696), its state and its one Save in
+  `../od-ui-studio/src/manual_edit.rs:StudioCtx::manual_save`; the kinds and their controls in `../od-ui-model/src/strip.rs`.
 - Leave guard: `../od-ui-core/src/leave_guard.rs:use_leave`, `use_open_after_click`, `leave_then`, `guard_leaving`.
 - Comment drafts: `../od-ui-studio/src/preview_comments.rs:CommentDraft`; draft sessions: `../od-ui-core/src/drafts.rs`.
 
@@ -70,6 +72,15 @@ those tests' doc comments.
     too. An undo or a redo sends `held` and the edits of its step, for the changes begun after that step
     (`source_patch::follow_restore`). A page that loads meanwhile waits for that answer (`Tools::restored`) before it
     drops a style. Styles tried stay with their file and go with the text the source has.
+    One Save writes the changes of all elements of the file, or none. The one refused is named and can go alone. These are
+    left out and stay counted: a change that the panel asks about, and a change on or in an element whose HTML is typed.
+    A style that the page does not follow (`Override::unfollowed`: the page has `!important`) is not counted and not
+    written. Save waits until the page has said so (`StudioCtx::styles_answered`).
+    What a Save, an Undo or a Redo works on (file, elements, values) is taken at the press (`Batch`,
+    `StudioCtx::history_of`). After a wait, never ask again which file shows or which element is picked: another one may
+    by then. A press that comes to nothing says so. While the strip writes a file (`Manual::writes`), a load of its
+    page waits for that answer (`Tools::restored`). So does the read of an element that would put its change in doubt
+    (`manual_inspected`): the app's own change looks like that of another. Nothing else waits.
     - `../od-ui-studio/src/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`,
       `::another_element_keeps_the_change_typed_for_this_one`, `::an_image_lands_on_the_element_it_was_picked_for`,
       `../od-ui-model/src/manual_model.rs::drafts_know_the_element_they_were_typed_for`,
@@ -78,7 +89,11 @@ those tests' doc comments.
       (made-up pages), `::the_apps_own_writes_take_the_held_places_along`, `::undos_and_redos_take_the_held_places_along`,
       `::a_restore_that_moved_elements_follows_none`,
       `../od-server/tests/preview_tools.rs::a_restore_says_where_the_held_elements_are_now`;
-      e2e `e2e/edit.e2e.mjs` ("twins", "agent", "moved", "ownwrites")
+      `../od-ui-studio/src/manual_edit.rs::a_save_takes_every_change_but_one_in_doubt`,
+      `../od-server/tests/preview_tools.rs::a_refused_write_says_which_of_its_edits`,
+      `../od-ui-studio/src/preview_tools.rs::a_save_takes_the_last_answer_for_its_own_styles`;
+      e2e `e2e/edit.e2e.mjs` ("twins", "agent", "moved", "ownwrites", "batch", "strong", "saveleft", "savepress",
+      "undoleft", "readfirst", "htmlstyle", "sides")
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
     - `tests/prepared_turns.rs` (scan), `../od-ui-studio/src/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`
 12. A window nobody sees does no work: repeated work goes through `../od-ui-core/src/visible.rs:every`, a loop waits with
@@ -113,12 +128,11 @@ those tests' doc comments.
     in stays one (`Tools::edits_here`), and `page_left` reads the last messages of a frame that went by its edit key.
     Undo reads them first too (`manual_history`).
     Source writes and undos go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
-    A failed write shows at the top of the panel, also where a low window scrolls the whole panel (`.manual-error`),
-    and nothing may move Apply when a field loses the focus.
-    An element read again does not draw the panel anew (`../od-ui-studio/src/manual_edit.rs:Drawn`), and the focus
-    given back scrolls it only for the keyboard; Undo, Redo and Delete are beside the tab that scrolls
-    (in a low window the panel scrolls down to them): else a press on one or
-    on Apply misses it.
+    A failed write shows as a line on top of the strip (`StripLines`). Its buttons are below the lines and at the
+    bottom of the window, so no line moves them. Save and Discard keep their room while there is nothing to save. Else a
+    press on Save or Undo misses it when a field loses the focus.
+    An element read again does not draw the controls anew (`../od-ui-studio/src/edit_strip.rs:what_now`), and the focus
+    given back scrolls only for the keyboard. The strip has one height, with and without an element.
     An element the source does not have (`ErrorCode::ElementNotInSource`, #692), or whose text a script changes
     (`text_by_script`, #705), is not typed in: the panel tells the bridge (`od:not-in-source`) once the first click was
     answered. Text typed before that is kept, with no Try again. A text the user typed that is not in the source yet, or
@@ -127,7 +141,7 @@ those tests' doc comments.
     still edited, but not the HTML, and the element is not deleted (`Manual::whole`). Its own source, not its text,
     says which one it is (`Override::scripted`).
     - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "steady", "refocused", "nostep", "uploadfocus",
-      "leftplace", "small", "made", "counted", "retyped"), `tests/typing_reads.rs` (scan),
+      "leftplace", "small", "strip", "ai", "made", "counted", "retyped"), `tests/typing_reads.rs` (scan),
       `../od-ui-studio/src/preview_tools.rs::the_last_texts_of_a_page_that_went_are_written_once`,
       `::a_load_stays_edited_once_the_mode_is_off`
 19. Edit mode writes to the element pressed, or to none (#704). The bridge names an element of the source by its place in
@@ -139,6 +153,9 @@ those tests' doc comments.
     bridge change of an attribute goes through `touch`, or the element is taken for another one. Pass a name on as it
     is. A redraw changes the selector of an element, not its key: state kept for an element holds an `ElementName`
     (`../od-ui-model/src/element_name.rs`), equal by the key alone, and its selector only goes out (`to_send`). No two elements of the source share a key.
+    The key of an element starts with the key of the element that holds it, also where two share a `data-od-id`:
+    `ElementName::holds` finds the styles around a text by it. A new form of key keeps this rule (`editKey` in the bridge).
+    A press on a part of an `svg` picks the whole icon.
     A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
     name: the bridge reads names by its mode.
     - `../od-preview/src/source_patch.rs::an_element_a_script_made_is_never_written`,
@@ -150,7 +167,7 @@ those tests' doc comments.
       `../od-ui-studio/src/preview_tools.rs::a_style_tried_after_a_script_drew_the_element_again_wins`,
       `../od-ui-studio/src/manual_edit.rs::an_element_drawn_again_keeps_the_change_typed_for_it`;
       e2e `e2e/edit.e2e.mjs` ("scripts", "replaced", "redrawn", "tags", "unclosed", "unmarked", "counted", "rebuiltlate",
-      "doubled", "reentered", "which")
+      "doubled", "reentered", "which", "quickdup", "kinds", "madeicon")
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.

@@ -2024,6 +2024,8 @@
   var hovered = null;
   var overlay = null;
 
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+
   function odTarget(el) {
     for (var n = el; n && n.nodeType === 1; n = n.parentElement) {
       if (n.hasAttribute('data-od-id')) return n;
@@ -2033,7 +2035,18 @@
 
   function pickTarget(el) {
     if (!selectExact) return odTarget(el);
-    return el && el.nodeType === 1 ? el : null;
+    return el && el.nodeType === 1 ? wholeIcon(el) : null;
+  }
+
+  // A press in an icon is on one of its shapes: the whole `svg` is meant.
+  // HTML in a `foreignObject` is its own.
+  function wholeIcon(el) {
+    var svg = null;
+    for (var n = el; n && n.nodeType === 1 && n.namespaceURI === SVG_NS; n = n.parentElement) {
+      if (n.localName === 'foreignObject') break;
+      if (n.localName === 'svg') svg = n;
+    }
+    return svg || el;
   }
 
   function quoteAttr(v) {
@@ -2073,10 +2086,15 @@
       if (!r.step) return null;
       parts.unshift(r.step);
       if (r === rootRec) break;
-      r = r.up === 'body' ? bodyRec : r.up === 'head' ? headRec : r.up === 'html' ? rootRec : byNumber[r.up];
+      r = sourceParent(r);
       if (!r) return null;
     }
     return parts.join(' > ');
+  }
+
+  // The record of what `rec` is in, in the source, or null.
+  function sourceParent(rec) {
+    return (rec.up === 'body' ? bodyRec : rec.up === 'head' ? headRec : rec.up === 'html' ? rootRec : byNumber[rec.up]) || null;
   }
 
   // The element where the page had `rec` as it loaded, in the one its
@@ -2198,11 +2216,15 @@
   // What the host tells `el` by, for as long as it is that element: a script
   // that makes it again changes its name, not its key. A path in the source
   // from the nearest `data-od-id`, or from the root when another element of
-  // the source has that one too; the name of one that a script made.
+  // the source has that one too; the name of one that a script made. All keys
+  // from one `data-od-id` go the same way, so the key of an element starts
+  // with the key of each one around it: the host tells by it what is in what.
   function editKey(el) {
     var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
     var path = rec && sourceSelector(rec);
-    if (path && sources()[path] !== rec.el) path = sourceSelector(rec, true);
+    var from = rec;
+    while (from && from.id === null) from = sourceParent(from);
+    if (path && from && sources()[named(from.id)] !== from.el) path = sourceSelector(rec, true);
     return path || editSelector(el);
   }
 
@@ -2455,6 +2477,7 @@
   // code elements, line breaks, the bridge's UI and tiny visible boxes.
   // ---------------------------------------------------------------------
   var MAX_LAYERS = 400;
+  var MAX_FONTS = 12;
   var MAX_LAYER_DEPTH = 12;
 
   function layerKind(el) {
@@ -2464,8 +2487,10 @@
     return isTextOnly(el) ? 'text' : 'container';
   }
 
+  // Also the fonts of the texts, the most used one first.
   function layers() {
     var out = [];
+    var fonts = Object.create(null);
     (function walk(parent, depth, hiddenAbove) {
       for (var c = parent.firstElementChild; c && out.length < MAX_LAYERS; c = c.nextElementSibling) {
         var tag = c.tagName.toUpperCase();
@@ -2475,6 +2500,7 @@
           c.hasAttribute('hidden');
         var r = c.getBoundingClientRect();
         if (!hidden && !c.firstElementChild && (r.width < 4 || r.height < 4)) continue;
+        if (!hidden && isTextOnly(c)) fonts[cs.fontFamily] = (fonts[cs.fontFamily] || 0) + 1;
         out.push({
           selector: editSelector(c),
           element: editKey(c),
@@ -2489,7 +2515,8 @@
         if (depth < MAX_LAYER_DEPTH && tag !== 'SVG' && tag !== 'SELECT') walk(c, depth + 1, hidden);
       }
     })(document.body || document.documentElement, 0, false);
-    postKeyed({ type: 'od:layers', key: EDIT_KEY, items: out });
+    var used = Object.keys(fonts).sort(function (a, b) { return fonts[b] - fonts[a]; }).slice(0, MAX_FONTS);
+    postKeyed({ type: 'od:layers', key: EDIT_KEY, items: out, fonts: used });
   }
 
   // ---------------------------------------------------------------------
@@ -3037,14 +3064,25 @@
   var INSPECT_PROPS = [
     'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'line-height',
     'letter-spacing', 'text-align', 'padding', 'margin', 'border', 'border-radius',
-    'width', 'height', 'opacity'
+    'width', 'height', 'opacity', 'padding-top', 'padding-bottom', 'direction'
   ];
+  // The sides a shorthand sets.
+  var SIDES = {
+    padding: ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'],
+    margin: ['margin-top', 'margin-right', 'margin-bottom', 'margin-left'],
+    'border-radius': ['border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius',
+      'border-bottom-left-radius']
+  };
   var PROP_RE = /^-{0,2}[a-zA-Z][a-zA-Z0-9-]{0,63}$/;
-  var overrides = Object.create(null); // key -> { selector, props: { prop -> {value, was, wasPriority} } }
+  // key -> { selector, props: { prop -> { value, was, kept } } }, the props in
+  // the order they were set. `was`: [[prop, value, priority]] of each side.
+  var overrides = Object.create(null);
 
   function find(selector) {
     try {
-      return document.querySelector(String(selector));
+      // A path has its tags in small letters; WebKit finds this one, which
+      // holds HTML in an icon, only as it is written.
+      return document.querySelector(String(selector).replace(/(^|> )foreignobject(?=:nth)/g, '$1foreignObject'));
     } catch (_) {
       return null;
     }
@@ -3184,7 +3222,7 @@
     else el.style.removeProperty('transition-property');
   }
 
-  var inspectedAt = null; // the last `od:inspect-result`: { key, el }
+  var inspectedAt = null; // the last `od:inspect-result`: { key, selector, el, alike }
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
   // `again`: after a change the host asked for.
@@ -3193,7 +3231,7 @@
     if (el && text != null && !holdsMatch(el, text)) el = null;
     // Read once for an element: a style tried comes back here at each key.
     var near = !el ? null : again && inspectedAt && inspectedAt.el === el ? inspectedAt.alike : alike(el);
-    inspectedAt = { key: key, el: el, alike: near };
+    inspectedAt = { key: key, selector: selector, el: el, alike: near };
     if (!el) {
       postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, element: key, missing: true });
       return;
@@ -3225,7 +3263,150 @@
       colors: colors,
       overrides: set,
       textOnly: isTextOnly(el),
+      kept: Object.keys(own).filter(function (p) { return own[p].kept; }),
+      mobile: smallScreenProps(el),
+      facts: factsOf(el),
       alike: near
+    });
+  }
+
+  // What tells the kind of `el`, for the controls the host shows, that its
+  // tag does not say.
+  function factsOf(el) {
+    var cs = getComputedStyle(el);
+    var clear = function (color) { return swatchOf(color) === 'transparent'; };
+    var ownBox = parseFloat(cs.paddingLeft) > 0 && (!clear(cs.backgroundColor) || cs.backgroundImage !== 'none' ||
+      (parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none'));
+    var like = function (o) {
+      return !!o && o.tagName === el.tagName && !!el.className && o.className === el.className;
+    };
+    return {
+      role: el.getAttribute('role'),
+      slide: !!deckAnnounced && slides().indexOf(el) !== -1,
+      card: /(^|[\s_-])card([\s_-]|$)/i.test(el.getAttribute('class') || '') ||
+        like(el.previousElementSibling) || like(el.nextElementSibling),
+      ownBox: ownBox,
+      ownText: [].some.call(el.childNodes, function (n) { return n.nodeType === 3 && !!n.nodeValue.trim(); }),
+      paints: el.localName === 'svg' && usesTextColor(el)
+    };
+  }
+
+  // Each rule of the page's own style sheets, with whether a condition on the
+  // width of the window is around it.
+  var MAX_RULES = 5000;
+  function eachRule(visit) {
+    var left = MAX_RULES;
+    var sizedBy = function (media) { return /width/.test((media && media.mediaText) || ''); };
+    var walk = function (rules, sized) {
+      for (var i = 0; rules && i < rules.length && left > 0; i++, left--) {
+        var r = rules[i];
+        if (r.selectorText && r.style) visit(r, sized);
+        try {
+          if (r.styleSheet) walk(r.styleSheet.cssRules, sized || sizedBy(r.media));
+          else if (r.cssRules) walk(r.cssRules, sized || sizedBy(r.media));
+        } catch (_) {} // of another site
+      }
+    };
+    [].forEach.call(document.styleSheets, function (sheet) {
+      try {
+        walk(rulesOf(sheet), sizedBy(sheet.media));
+      } catch (_) {}
+    });
+  }
+
+  // The rules of `sheet`. The page has an origin of its own (`null`), so a
+  // style sheet in a file of the project does not let its rules be read. The
+  // same file is loaded once more in a way that does, for no screen, and the
+  // element picked is told of again then.
+  var fileRules = Object.create(null); // address: its rules, null until read
+  function rulesOf(sheet) {
+    try {
+      return sheet.cssRules;
+    } catch (_) {}
+    var at = String(sheet.href || '');
+    if (!at || at in fileRules) return fileRules[at];
+    fileRules[at] = null;
+    var link = document.createElementNS('http://www.w3.org/1999/xhtml', 'link');
+    link.rel = 'stylesheet';
+    link.crossOrigin = 'anonymous';
+    link.media = 'not all';
+    link.onload = link.onerror = function () {
+      try {
+        fileRules[at] = link.sheet.cssRules;
+      } catch (_) {}
+      link.remove();
+      if (fileRules[at] && inspectedAt && inspectedAt.el && inspectedAt.el.isConnected) {
+        inspectResult(inspectedAt.selector, inspectedAt.key, null, true);
+      }
+    };
+    link.href = at;
+    document.head.appendChild(link);
+    return null;
+  }
+
+  function matches(el, rule) {
+    try {
+      return el.matches(rule.selectorText);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // The properties that the page sets for `el` by the width of the window:
+  // a value set by hand takes the place of each of them.
+  function smallScreenProps(el) {
+    var found = Object.create(null);
+    eachRule(function (rule, sized) {
+      if (!sized || !matches(el, rule)) return;
+      INSPECT_PROPS.forEach(function (p) {
+        if ((SIDES[p] || [p]).some(function (s) { return rule.style.getPropertyValue(s) !== ''; })) found[p] = true;
+      });
+    });
+    return Object.keys(found);
+  }
+
+  // Whether a part of the icon `svg` is painted with the text colour.
+  function usesTextColor(svg) {
+    var word = /currentcolor/i;
+    var parts = [svg].concat([].slice.call(svg.querySelectorAll('*')));
+    [].forEach.call(svg.querySelectorAll('use'), function (use) {
+      var id = String(use.getAttribute('href') || use.getAttribute('xlink:href') || '');
+      var shape = id[0] === '#' ? document.getElementById(id.slice(1)) : null;
+      if (shape) parts.push.apply(parts, [shape].concat([].slice.call(shape.querySelectorAll('*'))));
+    });
+    var rules = [];
+    eachRule(function (rule) {
+      if (word.test(rule.style.getPropertyValue('fill') + rule.style.getPropertyValue('stroke'))) rules.push(rule);
+    });
+    return parts.some(function (el) {
+      return ['fill', 'stroke', 'stop-color', 'style'].some(function (a) { return word.test(el.getAttribute(a) || ''); }) ||
+        rules.some(function (rule) { return matches(el, rule); });
+    });
+  }
+
+  // `#fc0 !important` as its value and its priority.
+  function withPriority(value) {
+    var m = /^([\s\S]*?)\s*!\s*important\s*$/i.exec(value);
+    return m ? [m[1], 'important'] : [value, ''];
+  }
+
+  // Sets the override `own` of `prop` on `el`, with no transition, and notes
+  // whether the page keeps its value all the same: a rule of the page (or an
+  // animation) wins, to which the same value with `!important` would not lose.
+  function applyOverride(el, prop, own) {
+    var set = withPriority(own.value);
+    own.kept = false;
+    atOnce(el, function () {
+      el.style.setProperty(prop, set[0], set[1]);
+      if (set[1]) return;
+      var read = function () {
+        var cs = getComputedStyle(el);
+        return (SIDES[prop] || [prop]).map(function (p) { return cs.getPropertyValue(p); }).join('|');
+      };
+      var now = read();
+      el.style.setProperty(prop, set[0], 'important');
+      own.kept = read() !== now;
+      el.style.setProperty(prop, set[0], '');
     });
   }
 
@@ -3236,13 +3417,19 @@
     var kept = overrides[key] || (overrides[key] = { props: Object.create(null) });
     kept.selector = selector;
     var own = kept.props;
-    if (!own[prop]) {
-      own[prop] = { was: el.style.getPropertyValue(prop), wasPriority: el.style.getPropertyPriority(prop) };
+    var was = own[prop] && own[prop].was;
+    if (!was) {
+      var inline = function (p) { return [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]; };
+      var sides = SIDES[prop] || [];
+      var apart = sides.some(function (p) { return own[p]; }) || (sides.length && !inline(prop)[1]);
+      // A side tried alone before: this takes its place.
+      was = apart ? sides.map(function (p) { return own[p] ? own[p].was[0] : inline(p); }) : [inline(prop)];
     }
-    own[prop].value = String(value);
-    touch(el, 'style', function () {
-      atOnce(el, function () { el.style.setProperty(prop, own[prop].value); });
-    });
+    // Last, as it is set now.
+    delete own[prop];
+    own[prop] = { was: was, value: String(value), kept: false };
+    (SIDES[prop] || []).forEach(function (p) { delete own[p]; });
+    touch(el, 'style', function () { applyOverride(el, prop, own[prop]); });
     redrawOutlines();
   }
 
@@ -3251,17 +3438,32 @@
     var own = overrides[key].props;
     var el = findEdited(selector || overrides[key].selector);
     var putBack = function () {
-      Object.keys(own).forEach(function (p) {
+      // The last one first: a side set after all sides goes back to those.
+      Object.keys(own).reverse().forEach(function (p) {
         if (prop && p !== prop) return;
-        if (el) {
-          if (own[p].was) el.style.setProperty(p, own[p].was, own[p].wasPriority);
-          else el.style.removeProperty(p);
-        }
+        own[p].was.forEach(function (w) {
+          if (!el) return;
+          if (w[1]) el.style.setProperty(w[0], w[1], w[2]);
+          else el.style.removeProperty(w[0]);
+        });
         delete own[p];
       });
     };
-    if (el) touch(el, 'style', function () { atOnce(el, putBack); });
-    else putBack();
+    if (el) {
+      touch(el, 'style', function () {
+        atOnce(el, putBack);
+        // A side set after all sides stays when those go back.
+        Object.keys(own).forEach(function (p) {
+          var all = Object.keys(SIDES).filter(function (s) { return SIDES[s].indexOf(p) !== -1; })[0];
+          if (!all || all !== prop) return;
+          // It was set over those: it goes back to what the page has.
+          own[p].was = [[p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]];
+          applyOverride(el, p, own[p]);
+        });
+      });
+    } else {
+      putBack();
+    }
     if (!Object.keys(own).length) delete overrides[key];
     redrawOutlines();
   }
@@ -3290,6 +3492,15 @@
       else skipped.push({ selector: selector, element: keyIn(it), prop: String(it.prop || '') });
     });
     if (skipped.length) post('od:inspect-replay-skipped', { items: skipped });
+    // Whether the page of now keeps its own values.
+    var tried = [];
+    Object.keys(overrides).forEach(function (key) {
+      var own = overrides[key].props;
+      Object.keys(own).forEach(function (p) {
+        tried.push({ selector: overrides[key].selector, element: key, prop: p, value: own[p].value, kept: own[p].kept });
+      });
+    });
+    postKeyed({ type: 'od:inspect-tried', key: EDIT_KEY, items: tried });
   }
 
   function extractOverrides() {
@@ -3404,13 +3615,14 @@
       return;
     }
     notInSource.add(el);
-    if (editing && editing.el === el && (el.textContent || '') === editing.before) finishEdit();
+    if (editing && wholeIcon(editing.el) === el && (editing.el.textContent || '') === editing.before) finishEdit();
   }
 
   // `false` when `el` holds no text of its own alone, or its text is not in
   // the source.
   function startEdit(el) {
-    if (!editMode || !isTextOnly(el) || notInSource.has(el)) return false;
+    // A text in an icon: the panel spoke of the whole icon.
+    if (!editMode || !isTextOnly(el) || notInSource.has(el) || notInSource.has(wholeIcon(el))) return false;
     if (editing && editing.el === el) return true;
     finishEdit();
     editing = {

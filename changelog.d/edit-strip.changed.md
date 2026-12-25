@@ -1,0 +1,1 @@
+- Edit a page in one strip under it: four controls for each kind of element, "All properties", and one Save (#696).

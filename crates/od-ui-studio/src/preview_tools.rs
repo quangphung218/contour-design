@@ -18,6 +18,7 @@ use crate::preview_bridge::{
     self as pb, A11yResult, BridgeMsg, Inspected, Override, Slide, Snapshot, TweakDef, TweakKind,
 };
 use crate::sketch_model::{History, Pen, Stroke};
+use crate::strip;
 use leptos::prelude::*;
 use od_contracts::{
     ContentEncoding, DeliverableResponse, DeliverableValidation, ElementPlace, ErrorCode, FileKind,
@@ -91,6 +92,9 @@ pub struct Tools {
     /// The file `status` is about, when it is about one: shown only on
     /// that file's tab (a save can finish after the tab changed).
     pub status_for: RwSignal<Option<String>>,
+    /// `status` when it says that the page was saved: the Edit strip shows
+    /// "Saved" for it.
+    pub saved_status: RwSignal<Option<String>>,
     /// Project files (annotation images) sent with the next message.
     pub attachments: RwSignal<Vec<String>>,
     pub snapshot: RwSignal<Option<Snapshot>>,
@@ -144,9 +148,12 @@ pub struct Tools {
     pressed_at: StoredValue<f64>,
     click_wait: StoredValue<bool>,
     /// An Undo (`true`) or Redo pressed while a text was typed.
-    step_waits: StoredValue<Option<bool>>,
+    step_waits: StoredValue<Option<(String, bool)>>,
     /// Who waits for the frame's load to have its edit key ([`Self::frame_ready`]).
     key_waits: StoredValue<Vec<std::task::Waker>>,
+    /// Who waits for the page to say whether it follows the styles tried
+    /// ([`Self::styles_answered`]).
+    style_waits: StoredValue<Vec<std::task::Waker>>,
     pub manual: super::manual_edit::Manual,
 }
 
@@ -252,11 +259,30 @@ fn try_style(overrides: &mut Vec<Override>, mut one: Override) {
     // Those tried before were checked at each load.
     let before = overrides.iter().find(|o| o.el == one.el);
     one.place = before.and_then(|o| o.place).or(one.place);
-    overrides.retain(|o| !(o.el == one.el && o.prop == one.prop));
+    let sides = strip::sides(&one.prop);
+    overrides.retain(|o| {
+        // All sides set at once take the place of single ones.
+        !(o.el == one.el && (o.prop == one.prop || sides.contains(&o.prop.as_str())))
+    });
     for o in overrides.iter_mut().filter(|o| o.el == one.el) {
         o.el = one.el.clone();
     }
     overrides.push(one);
+}
+
+/// Takes from `now`, the styles of the page shown, what is known since of
+/// `tried`. Whether one of them still waits for the page. One that is not
+/// there any more has its last answer: the page says no more of it.
+fn take_answers(tried: &mut [Override], now: &[Override]) -> bool {
+    let mut waits = false;
+    for o in tried.iter_mut().filter(|o| o.asked) {
+        let same = |n: &&Override| n.el == o.el && n.prop == o.prop && n.value == o.value;
+        if let Some(n) = now.iter().find(same) {
+            *o = n.clone();
+            waits |= o.asked;
+        }
+    }
+    waits
 }
 
 /// Takes out the overrides that `sent` wrote; one set to another value
@@ -627,6 +653,7 @@ impl Tools {
             a11y_keep: StoredValue::new(None),
             status: RwSignal::new(None),
             status_for: RwSignal::new(None),
+            saved_status: RwSignal::new(None),
             attachments: RwSignal::new(Vec::new()),
             snapshot: RwSignal::new(None),
             deliverable: RwSignal::new(None),
@@ -650,6 +677,7 @@ impl Tools {
             click_wait: StoredValue::new(false),
             step_waits: StoredValue::new(None),
             key_waits: StoredValue::new(Vec::new()),
+            style_waits: StoredValue::new(Vec::new()),
             manual: super::manual_edit::Manual::new(),
         }
     }
@@ -703,9 +731,40 @@ impl Tools {
         .await;
     }
 
+    /// The page answered for the styles `answers` names: whether it keeps its
+    /// own value of each.
+    fn answered(self, answers: impl Fn(&Override) -> Option<bool>) {
+        let changes = |o: &Override| {
+            answers(o).is_some_and(|unfollowed| o.asked || o.unfollowed != unfollowed)
+        };
+        if self.overrides.with_untracked(|l| l.iter().any(&changes)) {
+            self.overrides.update(|l| {
+                for o in l {
+                    if let Some(unfollowed) = answers(o) {
+                        o.asked = false;
+                        o.unfollowed = unfollowed;
+                    }
+                }
+            });
+        }
+        self.wake_styles();
+    }
+
+    /// The styles tried, or what is known of them, are others now: for
+    /// [`StudioCtx::styles_answered`].
+    fn wake_styles(self) {
+        for waker in self
+            .style_waits
+            .try_update_value(std::mem::take)
+            .unwrap_or_default()
+        {
+            waker.wake();
+        }
+    }
+
     /// The id of the load the main frame shows.
     pub(super) fn frame_id(self) -> String {
-        self.frame_kid.get_value()
+        self.frame_kid.try_get_value().unwrap_or_default()
     }
 
     /// The tag of the source the frame shows ([`Self::page`]).
@@ -798,6 +857,11 @@ impl Tools {
         self.writes.with_value(Turns::take)
     }
 
+    /// The queue of [`Self::write_turn`], to take a turn of after an `await`.
+    pub(super) fn writes(self) -> Arc<Turns> {
+        self.writes.get_value()
+    }
+
     /// An undo or a redo goes to the daemon: keep this until its answer has
     /// moved the places held.
     pub(super) fn restoring(self) -> Option<Turn> {
@@ -807,7 +871,11 @@ impl Tools {
     /// Waits for the undo or redo on its way. The page may load again
     /// before the answer that says where the styles tried are now. Take no
     /// [`Self::restoring`] before waiting for the frame: this holds its key.
-    async fn restored(self) {
+    /// A page of another file than the one written has nothing to wait for.
+    async fn restored(self, file: &str) {
+        if !self.manual.writes(file) {
+            return;
+        }
         if let Some(turn) = self.restoring() {
             turn.ready().await;
         }
@@ -817,6 +885,11 @@ impl Tools {
     /// something to undo soon. Tracks both.
     pub(super) fn text_pending(self) -> bool {
         self.typing.with(Option::is_some) || self.text_writes.get() > 0
+    }
+
+    /// A text is being typed in the page. Tracks it.
+    pub(super) fn typing_now(self) -> bool {
+        self.typing.with(Option::is_some)
     }
 
     /// The file a text is being typed in, once it changed. Tracks it.
@@ -869,6 +942,8 @@ impl Tools {
         self.a11y_seq.update_value(|n| *n = n.wrapping_add(1));
         self.a11y.set(A11y::default());
         self.manual.forget(last, now);
+        // The page left answers no more.
+        self.wake_styles();
     }
 
     /// Adds `text` to the status line shown (a warning that goes with
@@ -892,9 +967,9 @@ impl Tools {
     /// "Saved to `path` as v`version`", tied to that file's tab.
     /// Safe after an `await`, like [`Self::note`].
     pub fn saved(self, path: &str, version: u32) {
-        let _ = self
-            .status
-            .try_set(Some(tf(T::SavedVersion, &[path, &version.to_string()])));
+        let text = tf(T::SavedVersion, &[path, &version.to_string()]);
+        let _ = self.saved_status.try_set(Some(text.clone()));
+        let _ = self.status.try_set(Some(text));
         let _ = self.status_for.try_set(Some(path.to_owned()));
     }
 }
@@ -941,29 +1016,8 @@ pub fn is_transparent(css: &str) -> bool {
         .is_some_and(|a| a == 0.0)
 }
 
-/// The colour the page shows for the Style tab row whose swatch is `testid`
-/// (`manual-style-<property>-picker`), if the bridge said it.
-fn page_color(i: &Inspected, testid: &str) -> Option<String> {
-    let prop = testid
-        .strip_prefix("manual-style-")?
-        .strip_suffix("-picker")?;
-    i.colors.get(prop).cloned()
-}
-
-/// The color input of a Style tab row: the color as hex, or
-/// a checkerboard when it is transparent (a black swatch read as black).
-/// `shown` is what the row's field says, which may be typed (`red`,
-/// `var(--accent)`), so the swatch goes by the colour of the page (#709).
-pub fn color_swatch<F: Fn(String) + 'static>(
-    shown: &str,
-    testid: String,
-    on_pick: F,
-) -> impl IntoView + use<F> {
-    let page = use_context::<StudioCtx>().and_then(|ctx| {
-        let inspected = ctx.tools.inspected;
-        inspected.with_untracked(|i| page_color(i.as_ref()?, &testid))
-    });
-    let color = page.as_deref().unwrap_or(shown);
+/// `color` for a color input, as hex, and whether it is transparent.
+pub(super) fn swatch_of(color: &str) -> (String, bool) {
     let clear = is_transparent(color);
     let hex = if color.starts_with('#') {
         color.to_owned()
@@ -972,16 +1026,7 @@ pub fn color_swatch<F: Fn(String) + 'static>(
             .filter(|_| !clear)
             .unwrap_or_else(|| "#ffffff".to_owned())
     };
-    view! {
-        <input
-            type="color"
-            class="swatch"
-            class:transparent=clear
-            data-testid=testid
-            prop:value=hex
-            on:input=live(move |ev| on_pick(event_target_value(&ev)))
-        />
-    }
+    (hex, clear)
 }
 
 /// Longest element text the bridge sends as a print (`plainText`).
@@ -1032,6 +1077,40 @@ fn retext_overrides(overrides: &mut [Override], el: &ElementName, text: &str) {
     }
 }
 
+/// The elements of `whole` have new HTML in the source: the styles tried on
+/// them go with the text they have now.
+pub(super) fn rewritten(overrides: &mut [Override], whole: &[ElementEdit]) {
+    for ElementEdit { el, edit } in whole {
+        if overrides.iter().any(|o| o.el == *el)
+            && let Some(text) = edit.outer_html.as_deref().and_then(text_of_html)
+        {
+            retext_overrides(overrides, el, &text);
+        }
+    }
+}
+
+/// The text of the first element of `html`, as the bridge prints it
+/// (`plainText`). In a `<template>` nothing of it runs or loads.
+fn text_of_html(html: &str) -> Option<String> {
+    use wasm_bindgen::JsCast;
+    let template = document().create_element("template").ok()?;
+    template.set_inner_html(html);
+    let content = js_sys::Reflect::get(&template, &"content".into()).ok()?;
+    let first = js_sys::Reflect::get(&content, &"firstElementChild".into()).ok()?;
+    let el: web_sys::Element = first.dyn_into().ok()?;
+    let code = el
+        .query_selector_all("script, style, template, noscript")
+        .ok()?;
+    for i in 0..code.length() {
+        if let Some(node) = code.item(i)
+            && let Some(parent) = node.parent_node()
+        {
+            let _ = parent.remove_child(&node);
+        }
+    }
+    el.text_content()
+}
+
 /// The text of `el` goes from `was` to `text` by an Undo or a Redo:
 /// the styles tried on it, and on what holds it, go with the text it then
 /// has. A text cut short by the bridge is left to the bridge to say.
@@ -1059,6 +1138,23 @@ fn drop_skipped(overrides: &mut Vec<Override>, skipped: &[pb::Skipped]) -> usize
     let before = overrides.len();
     overrides.retain(|o| !skipped.iter().any(|s| s.el == o.el && s.prop == o.prop));
     before - overrides.len()
+}
+
+/// Whether the browser takes `value` for the property `prop`.
+fn css_takes(prop: &str, value: &str) -> bool {
+    use wasm_bindgen::{JsCast, JsValue};
+    let supports = || {
+        let css = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("CSS")).ok()?;
+        let supports: js_sys::Function = js_sys::Reflect::get(&css, &JsValue::from_str("supports"))
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        supports
+            .call2(&css, &prop.into(), &value.into())
+            .ok()?
+            .as_bool()
+    };
+    supports().unwrap_or(true)
 }
 
 /// Whether a bridge message carries the frame's edit key. The artifact's
@@ -1454,7 +1550,7 @@ impl StudioCtx {
                 let file = self.active_untracked().unwrap_or_default();
                 self.tasks.spawn_then(
                     async move {
-                        tools.restored().await;
+                        tools.restored(&file).await;
                         let list = tools.overrides.try_get_untracked().unwrap_or_default();
                         place_overrides(&base, &page, &file, &list).await
                     },
@@ -1531,7 +1627,7 @@ impl StudioCtx {
                 (current() && !list.is_empty()).then_some(list)
             };
             if tried().is_some() {
-                tools.restored().await;
+                tools.restored(&file).await;
             }
             let overrides = tried();
             let placed = match overrides {
@@ -1612,11 +1708,42 @@ impl StudioCtx {
                 .status
                 .set(Some(tf(T::OverridesDropped, &[&dropped.to_string()])));
         }
+        // The page of now may follow other styles than the one before.
+        tools.overrides.update(|list| {
+            for o in list.iter_mut().filter(|o| !placed.wait.contains(&o.el)) {
+                o.asked = true;
+            }
+        });
         let mut list = tools.overrides.get_untracked();
         list.retain(|o| !placed.wait.contains(&o.el));
         if !list.is_empty() {
             bridge::post_main(&pb::inspect_replay(&list));
         }
+    }
+
+    /// Waits until the page of `file` said of each of `tried`, which a press
+    /// is to write, whether it follows it (`Override::asked`), and takes in
+    /// what is known of them by then. A page that does not answer, or that is
+    /// not shown any more, holds nothing for long.
+    pub(super) async fn styles_answered(self, file: &str, tried: &mut [Override]) {
+        let tools = self.tools;
+        let mut limit = gloo_timers::future::TimeoutFuture::new(3000);
+        std::future::poll_fn(|cx| {
+            // `None`: the Studio is gone.
+            let waits = self.shows(file)
+                && tools
+                    .overrides
+                    .try_with_untracked(|now| take_answers(tried, now))
+                    == Some(true);
+            if !waits || std::pin::Pin::new(&mut limit).poll(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+            tools
+                .style_waits
+                .try_update_value(|w| w.push(cx.waker().clone()));
+            std::task::Poll::Pending
+        })
+        .await;
     }
 
     /// The elements of `file` that changes not written are kept for, with
@@ -1737,6 +1864,10 @@ impl StudioCtx {
                     if !unchanged {
                         tools.inspected.set(Some(i.clone()));
                     }
+                    tools.answered(|o| {
+                        let same = o.el == i.el && i.overrides.get(&o.prop) == Some(&o.value);
+                        same.then(|| i.kept.contains(&o.prop))
+                    });
                     if tools.tool.get_untracked() == Some(Tool::Edit) {
                         self.manual_inspected(i);
                     }
@@ -1763,6 +1894,16 @@ impl StudioCtx {
                         .set(Some(tf(T::OverridesDropped, &[&dropped.to_string()])));
                 }
             }
+            BridgeMsg::InspectTried { key, items } => {
+                if keyed(key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    tools.answered(|o| {
+                        let one = items
+                            .iter()
+                            .find(|i| i.el == o.el && i.prop == o.prop && i.value == o.value)?;
+                        Some(one.kept)
+                    });
+                }
+            }
             BridgeMsg::TextEdit(e) => {
                 if tools.edit_key.with_value(Option::is_none) {
                     // Checked now, with the key it brings: the Studio may
@@ -1785,16 +1926,9 @@ impl StudioCtx {
                     tools.overrides.update(|list| reprint(list, prints));
                 }
             }
-            // An image, or a box of other elements: Content has the fields,
-            // or says where its markup is. For one that a script made, or
-            // whose text it changes, the panel says so already.
-            BridgeMsg::TextRefused => {
-                if tools.tool.get_untracked() == Some(Tool::Edit)
-                    && !tools.manual.picked_by_script()
-                {
-                    tools.manual.tab.set(super::manual_edit::Tab::Content);
-                }
-            }
+            // An image, or a box of other elements: the strip has its
+            // controls already.
+            BridgeMsg::TextRefused => {}
             BridgeMsg::EditEsc => {
                 if self.presenting.get_untracked() {
                     self.presenting.set(false);
@@ -1817,9 +1951,12 @@ impl StudioCtx {
                 tools.tweaks.set(defs);
             }
             BridgeMsg::PaletteState { .. } => {}
-            BridgeMsg::Layers { key, items } => {
+            BridgeMsg::Layers { key, items, fonts } => {
                 if keyed(key.as_deref(), tools.edit_key.get_value().as_deref()) {
                     tools.manual.layers.set(items.clone());
+                    if tools.manual.fonts.with_untracked(|was| was != fonts) {
+                        tools.manual.fonts.set(fonts.clone());
+                    }
                 }
             }
             BridgeMsg::SnapshotResult(s) => tools.snapshot.set(Some(s.clone())),
@@ -1876,10 +2013,18 @@ impl StudioCtx {
         }
     }
 
+    /// "Done" pressed while a text is typed in the page: the typing ends, as
+    /// with Enter.
+    pub(super) fn end_typing(self) {
+        let doc = self.active_untracked();
+        bridge::post_main(&pb::edit_mode(false, doc.as_deref()));
+        bridge::post_main(&pb::edit_mode(true, doc.as_deref()));
+    }
+
     /// Undo (`undo`) or Redo pressed while a text is typed in the page: the
     /// typing ends now, as with Enter, and the step waits for its write.
     /// `false` when none is typed.
-    pub(super) fn after_typing(self, undo: bool) -> bool {
+    pub(super) fn after_typing(self, file: &str, undo: bool) -> bool {
         let tools = self.tools;
         let Some(doc) = tools
             .typing
@@ -1887,7 +2032,7 @@ impl StudioCtx {
         else {
             return false;
         };
-        tools.step_waits.set_value(Some(undo));
+        tools.step_waits.set_value(Some((file.to_owned(), undo)));
         bridge::post_main(&pb::edit_mode(false, doc.as_deref()));
         bridge::post_main(&pb::edit_mode(true, doc.as_deref()));
         // A page that does not answer: written from what it said last.
@@ -1903,14 +2048,14 @@ impl StudioCtx {
 
     /// The Undo or Redo that waited for the typing to end.
     fn take_waiting_step(self) {
-        if let Some(undo) = self
+        if let Some((file, undo)) = self
             .tools
             .step_waits
             .try_update_value(Option::take)
             .flatten()
         {
             self.tools.manual.busy.set(false);
-            self.manual_history(undo);
+            self.history_of(file, undo);
         }
     }
 
@@ -2063,15 +2208,23 @@ impl StudioCtx {
         bridge::post_main(&pb::inspect(el));
     }
 
-    pub(super) fn set_override(self, el: &ElementName, prop: &str, value: &str) {
+    /// Tries `value` for `prop` of `el`, the element picked. `false`: it is
+    /// no value of that property, and nothing changes.
+    pub(super) fn set_override(self, el: &ElementName, prop: &str, value: &str) -> bool {
         let Some(shown) = self
             .tools
             .inspected
             .get_untracked()
             .filter(|i| i.el == *el && !i.missing)
         else {
-            return;
+            return false;
         };
+        // The controls keep the name they were drawn with; a script may have
+        // drawn the element again since.
+        let el = &shown.el;
+        if !css_takes(prop, strip::plain_value(value)) {
+            return false;
+        }
         bridge::post_main(&pb::inspect_set(el, prop, value));
         let known = self.tools.manual.place_of(el);
         let one = Override {
@@ -2079,15 +2232,33 @@ impl StudioCtx {
             prop: prop.to_owned(),
             value: value.to_owned(),
             tag: shown.tag,
-            text: shown.text,
             scripted: known.is_some() && self.tools.manual.scripted(el),
+            text: shown.text,
             place: known,
+            unfollowed: false,
+            asked: true,
         };
         self.tools.overrides.update(|list| try_style(list, one));
+        true
+    }
+
+    /// The styles that the page does not follow go with their element, once
+    /// `next` is picked: they are no change, and nothing says so any more.
+    pub(super) fn drop_unfollowed(self, next: Option<&ElementName>) {
+        let gone = |o: &Override| o.unfollowed && Some(&o.el) != next;
+        let left: Vec<Override> = self
+            .tools
+            .overrides
+            .with_untracked(|l| l.iter().filter(|o| gone(o)).cloned().collect());
+        for o in left {
+            self.reset_override(&o.el, &o.prop);
+        }
     }
 
     pub(super) fn reset_override(self, el: &ElementName, prop: &str) {
-        bridge::post_main(&pb::inspect_reset(el, prop));
+        let shown = self.tools.inspected.get_untracked().map(|i| i.el);
+        let now = shown.as_ref().filter(|i| *i == el).unwrap_or(el);
+        bridge::post_main(&pb::inspect_reset(now, prop));
         self.tools
             .overrides
             .update(|list| list.retain(|o| !(o.el == *el && o.prop == prop)));
@@ -2584,33 +2755,20 @@ pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
     }
 }
 
-/// The open tool's hint and status lines, under the preview head.
+/// The open tool's hint and status lines, under the preview head. None in
+/// edit mode: a line coming here would move the page from under the second
+/// click of a double one, so the strip under the page has them.
 #[component]
 pub fn ToolHints(ctx: StudioCtx) -> impl IntoView {
     let tools = ctx.tools;
-    let typing = Memo::new(move |_| tools.typing.with(Option::is_some));
     view! {
-        {move || match tools.tool.get() {
-            // Both lines take their room, so the page stays put when the
-            // typing starts.
-            Some(Tool::Edit) => Some(view! {
-                <p class="mode-hint" data-testid="edit-hint">
-                    {icon(Glyph::Info)}
-                    <span class="hint-stack">
-                        <span class:unseen=move || typing.get()>{t(T::EditHint)}</span>
-                        <span class:unseen=move || !typing.get()>{t(T::TypingHint)}</span>
-                    </span>
-                </p>
-            }.into_any()),
-            Some(Tool::Draw) => Some(view! { <p class="mode-hint">{icon(Glyph::Info)}{t(T::DrawHint)}</p> }.into_any()),
-            _ => None,
-        }}
-        // In edit mode the panel shows these: a line coming here would move
-        // the page from under the second click of a double one.
+        {move || (tools.tool.get() == Some(Tool::Draw)).then(|| view! {
+            <p class="mode-hint">{icon(Glyph::Info)}{t(T::DrawHint)}</p>
+        })}
         <Show when=move || tools.tool.get() != Some(Tool::Edit)>
             <ToolStatus ctx=ctx/>
             // The page still shows the styles tried: they are not written.
-            {move || match tools.overrides.with(Vec::len) {
+            {move || match tools.overrides.with(|l| strip::style_changes(l)) {
                 0 => None,
                 n => Some(view! {
                     <p class="tool-status" role="status" data-testid="styles-unsaved">
@@ -2630,7 +2788,10 @@ pub fn ToolHints(ctx: StudioCtx) -> impl IntoView {
 pub(super) fn ToolStatus(ctx: StudioCtx) -> impl IntoView {
     let tools = ctx.tools;
     view! {
-        {move || tools.status.get().filter(|_| tools.status_for.with(|p| p.is_none() || *p == ctx.active())).map(|s| view! {
+        // In edit mode the strip says "Saved" beside Save.
+        {move || tools.status.get().filter(|s| {
+            tools.tool.get() != Some(Tool::Edit) || tools.saved_status.with(|saved| saved.as_ref() != Some(s))
+        }).filter(|_| tools.status_for.with(|p| p.is_none() || *p == ctx.active())).map(|s| view! {
             <p class="tool-status" data-testid="tool-status">
                 {icon(Glyph::Info)}
                 <span class="grow">{s}</span>
@@ -2685,7 +2846,8 @@ fn failed_line(ctx: StudioCtx, f: FailedText) -> impl IntoView {
     }
 }
 
-/// Side panel of the open tool: edit, tweaks, lint or comments.
+/// Side panel of the open tool: tweaks, lint or comments. Edit has its strip
+/// under the page (`edit_strip`).
 #[component]
 pub fn ToolPanel(ctx: StudioCtx) -> impl IntoView {
     let tools = ctx.tools;
@@ -2693,21 +2855,15 @@ pub fn ToolPanel(ctx: StudioCtx) -> impl IntoView {
         let body = match tools.tool.get() {
             Some(Tool::Tweaks) => view! { <TweaksPanel ctx=ctx/> }.into_any(),
             Some(Tool::Lint) => view! { <LintPanel ctx=ctx/> }.into_any(),
-            Some(Tool::Edit) => view! { <super::manual_edit::ManualEditPanel ctx=ctx/> }.into_any(),
             Some(Tool::Comments) => {
                 view! { <super::comments_panel::CommentsPanel ctx=ctx/> }.into_any()
             }
             _ => return None,
         };
-        let class = if tools.tool.get() == Some(Tool::Edit) {
-            "versions tool-panel edit-panel"
-        } else {
-            "versions tool-panel"
-        };
         let panel = NodeRef::<leptos::html::Aside>::new();
         super::focus::focus_while_open(panel, |_| None);
         Some(view! {
-            <aside class=class data-testid="tool-panel" tabindex="-1" node_ref=panel>
+            <aside class="versions tool-panel" data-testid="tool-panel" tabindex="-1" node_ref=panel>
                 {body}
             </aside>
         })
@@ -2718,14 +2874,7 @@ pub(super) fn panel_head(ctx: StudioCtx, title: String) -> impl IntoView {
     view! {
         <div class="pane-head">
             <span class="pane-title">{title}</span>
-            <button class="icon-btn" aria-label=t(T::Close) data-testid="tool-close" on:click=move |_| {
-                // WebKit gives a clicked button no focus to go back to.
-                if ctx.tools.tool.get_untracked() == Some(Tool::Edit) {
-                    ctx.leave_edit();
-                } else {
-                    ctx.set_tool(None);
-                }
-            }>
+            <button class="icon-btn" aria-label=t(T::Close) data-testid="tool-close" on:click=move |_| ctx.set_tool(None)>
                 {icon(Glyph::Close)}
             </button>
         </div>
@@ -3652,23 +3801,6 @@ mod tests {
         assert_eq!(rgb_to_hex("rgb(1, 2)"), None);
     }
 
-    /// The swatch of a row is the colour the page shows (#709), and that of
-    /// its own property.
-    #[test]
-    fn a_swatch_takes_the_colour_of_the_page() {
-        let i: Inspected = serde_json::from_value(serde_json::json!({
-            "selector": "h1",
-            "overrides": {"color": "red"},
-            "colors": {"color": "#ff0000", "background-color": "transparent"},
-        }))
-        .unwrap();
-        let of = |testid| page_color(&i, testid);
-        assert_eq!(of("manual-style-color-picker").as_deref(), Some("#ff0000"));
-        let back = of("manual-style-background-color-picker");
-        assert_eq!(back.as_deref(), Some("transparent"));
-        assert_eq!(of("manual-style-border-color-picker"), None);
-    }
-
     #[test]
     fn zero_alpha_is_transparent() {
         assert!(is_transparent("rgba(0, 0, 0, 0)"));
@@ -3689,6 +3821,7 @@ mod tests {
             text: format!("{s} text"),
             place: None,
             scripted: false,
+            ..Override::default()
         };
         let edits = style_edits(&[
             o("h1", "color", "red"),
@@ -3853,7 +3986,43 @@ mod tests {
             text: text.into(),
             place: None,
             scripted: false,
+            ..Override::default()
         }
+    }
+
+    /// #696: all sides set at once take the place of one set alone; one set
+    /// after them stays beside them.
+    #[test]
+    fn all_sides_take_the_place_of_one() {
+        let mut list = Vec::new();
+        let props = |l: &[Override]| l.iter().map(|o| o.prop.clone()).collect::<Vec<_>>();
+        for prop in ["padding-bottom", "color", "padding", "padding-top"] {
+            try_style(&mut list, ov("h1", prop, "A"));
+        }
+        try_style(&mut list, ov("h2", "padding", "B"));
+        assert_eq!(props(&list), ["color", "padding", "padding-top", "padding"]);
+    }
+
+    /// The page says of each style whether it follows it; Save waits for that.
+    #[test]
+    fn the_page_answers_for_the_styles_tried() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let tools = Tools::new();
+            let asked = |prop: &str| Override {
+                asked: true,
+                ..ov("h1", prop, "A")
+            };
+            tools.overrides.set(vec![asked("color"), asked("opacity")]);
+            tools.answered(|o| (o.prop == "color").then_some(true));
+            let now = tools.overrides.get_untracked();
+            assert_eq!((now[0].asked, now[0].unfollowed), (false, true));
+            assert_eq!((now[1].asked, now[1].unfollowed), (true, false));
+            // Another page, where it does.
+            tools.answered(|_| Some(false));
+            let now = tools.overrides.get_untracked();
+            assert!(now.iter().all(|o| !o.asked && !o.unfollowed));
+        });
     }
 
     fn at(own: u64, before: u64, after: u64) -> ElementPlace {
@@ -4482,6 +4651,32 @@ mod tests {
 
     /// #704: a script drew the element again between two styles. The one
     /// tried last is written, as one edit, by the selector of now.
+    /// A Save waits for the page's word on the styles it is to write, and
+    /// for no other; one taken out since has its last word.
+    #[test]
+    fn a_save_takes_the_last_answer_for_its_own_styles() {
+        let one = |sel: &str, value: &str, asked: bool| Override {
+            el: named(sel),
+            prop: "color".into(),
+            value: value.into(),
+            asked,
+            ..Override::default()
+        };
+        let mut tried = vec![one("h1", "red", true), one("p", "blue", true)];
+        let mut now = vec![one("h1", "red", true), one("p", "green", true)];
+        assert!(take_answers(&mut tried, &now), "the page did not say");
+        now[0].asked = false;
+        now[0].unfollowed = true;
+        now.push(one("a", "red", true));
+        assert!(!take_answers(&mut tried, &now), "waits for another's");
+        assert!(tried[0].unfollowed);
+        // Set to another value since: what the press had is written.
+        assert_eq!(tried[1].value, "blue");
+        // It keeps that word once the style is gone from the page.
+        assert!(!take_answers(&mut tried, &[]));
+        assert!(tried[0].unfollowed);
+    }
+
     #[test]
     fn a_style_tried_after_a_script_drew_the_element_again_wins() {
         let name = |selector: &str| -> ElementName {

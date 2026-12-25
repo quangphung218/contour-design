@@ -896,8 +896,6 @@ messages! {
     // Studio: preview tools
     ToolDraw => "Draw", "Vẽ";
     ToolTweaks => "Tweaks", "Tweaks";
-    EditHint => "Click an element to edit it. Double-click text to retype it.", "Bấm một phần tử để sửa. Bấm đúp vào chữ để gõ lại.";
-    TypingHint => "Type the new text. Enter or Esc saves it.", "Gõ chữ mới. Enter hoặc Esc để lưu.";
     DrawHint => "Draw on the preview, then attach it to the next message", "Vẽ lên preview rồi gửi kèm tin nhắn sau";
     ResetProp => "Reset", "Đặt lại";
     ResetAll => "Reset all", "Đặt lại hết";
@@ -2065,7 +2063,6 @@ messages! {
     ManualLayers => "Layers", "Layer";
     ManualNoLayers => "No elements to edit on this page yet.", "Trang này chưa có phần tử nào để sửa.";
     ManualHidden => "Hidden", "Ẩn";
-    ManualEmpty => "Click an element in the preview or pick a layer.", "Bấm một phần tử trên preview hoặc chọn một layer.";
     ManualMissing => "This element is no longer on the page.", "Phần tử này không còn trên trang.";
     // An element the page's source does not have (#692), and what asks the AI for it.
     NotByHandText => "This text cannot be edited by hand.", "Chữ này không sửa tay được.";
@@ -2077,7 +2074,61 @@ messages! {
     // Before the request, when others on the page read the same (#707): {0} of {1}, near the text {2}.
     AskAiWhich => "{1} elements on the page read the same. I mean number {0}.", "Trên trang có {1} phần tử giống nhau. Ý tôi là cái thứ {0}.";
     AskAiWhichNear => "{1} elements on the page read the same. I mean number {0}, near “{2}”.", "Trên trang có {1} phần tử giống nhau. Ý tôi là cái thứ {0}, gần “{2}”.";
-    // The 14 properties of the Style tab by their plain names (#696).
+    // The Edit strip (#696). The kinds of element start with `El`.
+    EditHint => "Click a text, a picture or a box on the page.", "Bấm vào chữ, ảnh hoặc khung trên trang.";
+    EditTyping => "Typing", "Đang gõ chữ";
+    EditDone => "Done", "Xong";
+    EditAllProperties => "All properties", "Tất cả thuộc tính";
+    EditDiscard => "Discard", "Bỏ hết";
+    EditSaveOne => "Save 1 change", "Lưu 1 thay đổi";
+    EditSaveMany => "Save {0} changes", "Lưu {0} thay đổi";
+    EditSaveShort => "Save {0}", "Lưu {0}";
+    EditSaved => "Saved", "Đã lưu";
+    EditNotSaved => "Not saved: this part of the page has just changed.", "Chưa lưu được: trang vừa đổi ở đúng chỗ này.";
+    EditAiWorks => "The AI is changing the page. Your changes stay here.", "AI đang sửa trang. Các thay đổi vẫn giữ ở đây.";
+    EditMixed => "Mixed", "Khác nhau";
+    EditNotChanged => "Not changed", "Chưa đổi";
+    EditChangeIt => "Change it", "Vẫn đổi";
+    EditKeepsOld => "The page keeps the old value", "Trang đang giữ giá trị cũ";
+    EditMobileToo => "Mobile too", "cả Mobile";
+    EditMobileTip => "Also changes on Tablet and Mobile", "Cũng đổi trên Tablet và Mobile";
+    EditFontHere => "On this page", "Trên trang này";
+    EditFontOthers => "Others", "Kiểu khác";
+    EditRegular => "Regular", "Thường";
+    EditMedium => "Medium", "Vừa";
+    EditBold => "Bold", "Đậm";
+    EditOtherPicture => "Other", "Ảnh khác";
+    EditDescription => "Description", "Mô tả ảnh";
+    EditOpens => "Opens", "Mở tới";
+    EditSpaceAbove => "Space above", "Khoảng trên";
+    EditSpaceBelow => "Space below", "Khoảng dưới";
+    EditColour => "Colour", "Màu";
+    EditSize => "Size", "Cỡ";
+    EditLeft => "Left", "Trái";
+    EditCentre => "Centre", "Giữa";
+    EditRight => "Right", "Phải";
+    ElHeading => "Heading", "Tiêu đề";
+    ElParagraph => "Paragraph", "Đoạn chữ";
+    ElText => "Text", "Chữ";
+    ElLink => "Link", "Link";
+    ElButton => "Button", "Nút";
+    ElPicture => "Picture", "Ảnh";
+    ElIcon => "Icon", "Icon";
+    ElVideo => "Video", "Video";
+    ElListItem => "List item", "Dòng";
+    ElList => "List", "Danh sách";
+    ElCell => "Table cell", "Ô bảng";
+    ElRow => "Table row", "Dòng của bảng";
+    ElTable => "Table", "Bảng";
+    ElCard => "Card", "Thẻ";
+    ElSection => "Section", "Phần";
+    ElSlide => "Slide", "Trang chiếu";
+    ElBox => "Box", "Khung";
+    ElElement => "Element", "Phần tử";
+    ElNavigation => "Navigation", "Thanh điều hướng";
+    ElPageHeader => "Page header", "Đầu trang";
+    ElPageFooter => "Page footer", "Chân trang";
+    // The 14 style properties by their plain names (#696).
     PropColor => "Text colour", "Màu chữ";
     PropBackground => "Background", "Nền";
     PropOpacity => "Opacity", "Độ mờ";
@@ -2092,24 +2143,13 @@ messages! {
     PropRadius => "Corners", "Bo góc";
     PropWidth => "Width", "Chiều rộng";
     PropHeight => "Height", "Chiều cao";
-    ManualUnapplied => "Not applied yet:", "Chưa áp dụng:";
     ManualDoubt => "This is not the element you typed for, or its text changed. Nothing is written yet.", "Nháp này gõ cho phần tử khác, hoặc chữ ở đây đã đổi. Chưa ghi gì.";
     ManualDoubtKeep => "Use it here", "Dùng ở đây";
-    ManualTabContent => "Content", "Nội dung";
-    ManualTabStyle => "Style", "Kiểu";
     ManualTabAttributes => "Attributes", "Thuộc tính";
-    ManualTabHtml => "Html", "Html";
-    ManualText => "Text", "Chữ";
-    ManualHref => "Link (href)", "Liên kết (href)";
-    ManualImageUrl => "Image URL", "URL ảnh";
-    ManualAlt => "Alt text", "Mô tả ảnh (alt)";
-    ManualUploadImage => "Upload image", "Tải ảnh lên";
     ManualUploadFailed => "Could not upload the image: {0}", "Không tải được ảnh lên: {0}";
-    ManualContainerHint => "This element holds other elements. Edit its markup in the Html tab, or pick a layer inside it.", "Phần tử này chứa phần tử khác. Sửa markup ở tab Html, hoặc chọn một layer bên trong.";
     ManualAttributesJson => "Attributes (JSON)", "Thuộc tính (JSON)";
     ManualSelectedHtml => "Element HTML (as in the source)", "HTML của phần tử (như trong source)";
     ManualInvalidAttributes => "Invalid attributes JSON: {0}", "JSON thuộc tính không hợp lệ: {0}";
-    ManualApply => "Apply", "Áp dụng";
     ManualApplyContent => "Content", "Nội dung";
     ManualLeaveTitle => "Leave this page?", "Rời trang này?";
     ManualLeave => "Leave", "Rời trang";

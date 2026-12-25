@@ -2950,6 +2950,9 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             </div>
             // Under the slide, not a third bar over it (designer audit 30/11).
             <DeckBar ctx=ctx/>
+            <Show when=move || is_html() && ctx.tools.tool.get() == Some(Tool::Edit) && !ctx.presenting.get()>
+                <super::edit_strip::EditStrip ctx=ctx/>
+            </Show>
             <NotesPanel ctx=ctx/>
             </div>
             </StackFrame>

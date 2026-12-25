@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test, run, createProject, listFiles, listProjects, until, waitTurn, zip, pickTool, openTool, toolAttr } from './lib.mjs';
+import { test, run, createProject, listFiles, listProjects, until, waitTurn, zip, openView, saveEdit, pickTool, openTool, toolAttr } from './lib.mjs';
 
 const PAGE = '<!doctype html><html><body><h1 id="title">Hello failures</h1><p id="lead">Lead text</p></body></html>';
 
@@ -187,12 +187,12 @@ test('FAIL-04', 'Comments: a list that could not load says so with Retry, and Re
 async function editTitle(page) {
   await frame(page).locator('#title').waitFor();
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   await panel.waitFor();
   await frame(page).locator('#title').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="h1"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
-  await panel.getByTestId('manual-text').fill('Tiêu đề mới');
+  await openView(panel, 'html');
+  await panel.getByTestId('manual-html').fill('<h1 id="title">Tiêu đề mới</h1>');
   return panel;
 }
 
@@ -200,13 +200,13 @@ test('FAIL-05', 'Manual edit: an edit that could not be written keeps the text, 
   const { page, id } = await studio(newPage, d, 'Manual edit fails');
   const brk = await breakApi(page, (u, r) => u.pathname === projectPath(id, '/source-edits') && r.method() === 'POST');
   const panel = await editTitle(page);
-  await panel.getByTestId('manual-apply-content').click();
+  await saveEdit(panel);
   const error = page.getByTestId('manual-error');
   await error.waitFor();
   const said = await error.innerText();
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Tiêu đề mới', 'the typed text was lost');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), '<h1 id="title">Tiêu đề mới</h1>', 'the typed text was lost');
   brk.heal();
-  await panel.getByTestId('manual-apply-content').click();
+  await saveEdit(panel);
   await until(async () => String((await api(`/api/projects/${id}/raw/index.html`)).body).includes('Tiêu đề mới'), 'written on the retry');
   await frame(page).locator('#title', { hasText: 'Tiêu đề mới' }).waitFor();
   plainWords(said, 'Manual edit apply');
@@ -218,7 +218,7 @@ test('FAIL-06', 'Manual edit: applying in a project deleted from another tab lan
   await page.route(/\/api\/projects\/[^/]+\/events$/, () => {});
   const panel = await editTitle(page);
   assert.equal((await api(`/api/projects/${id}`, { method: 'DELETE' })).status, 200);
-  await panel.getByTestId('manual-apply-content').click();
+  await saveEdit(panel);
   await sawGone(page);
 });
 

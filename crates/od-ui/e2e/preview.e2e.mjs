@@ -76,9 +76,26 @@ async function toolAttr(scope, id, attr) {
   }
 }
 
-/** The edit panel's layer list, closed each time edit mode starts. */
+/** `view` of the edit strip's "All properties": `layers`, `attributes`,
+ * `html`, or `props` (the 14 properties). */
+async function openView(panel, view) {
+  const page = panel.page();
+  const all = page.getByTestId('manual-all');
+  if ((await all.getAttribute('aria-expanded')) !== 'true') await all.click();
+  const on = page.locator('[data-testid="manual-all-panel"] [aria-pressed="true"]');
+  if (view === 'props') {
+    if (await on.count()) await on.click();
+  } else if ((await page.getByTestId(`manual-view-${view}`).getAttribute('aria-pressed')) !== 'true') {
+    await page.getByTestId(`manual-view-${view}`).click();
+  }
+}
+/** Saves every change of the edit strip. */
+async function saveEdit(panel) {
+  await panel.page().getByTestId('manual-save').click();
+}
+/** The layers of the page. */
 async function openLayers(panel) {
-  await panel.getByTestId('manual-layers-toggle').click();
+  await openView(panel, 'layers');
   await panel.getByTestId('manual-layers').waitFor();
 }
 
@@ -332,8 +349,12 @@ try {
   await page.getByTestId('view-preview').click();
   await frame.locator('h1', { hasText: 'Hello tea' }).waitFor();
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   const layer = (selector) => panel.locator(`[data-testid="manual-layer"][title="${selector.replace(/"/g, '\\"')}"]`);
+  const pickLayer = async (selector) => {
+    await openLayers(panel);
+    await layer(selector).click();
+  };
   await openLayers(panel);
   await layer(H1).waitFor();
   assert.equal(await layer(LEAD).getAttribute('data-kind'), 'text');
@@ -342,12 +363,12 @@ try {
   const element = panel.getByTestId('manual-element');
   const waitSource = async (needle, label, present = true) => until(async () => (await fileText('page.html')).includes(needle) === present, label);
 
-  // Content: text of a text element, picked by a click in the preview.
+  // The HTML of an element picked by a click in the preview.
   await frame.locator('h1').click();
   await element.and(page.locator('[data-tag="h1"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
-  await panel.getByTestId('manual-text').fill('Hi there');
-  await panel.getByTestId('manual-apply-content').click();
+  await openView(panel, 'html');
+  await panel.getByTestId('manual-html').fill('<h1>Hi there</h1>');
+  await saveEdit(panel);
   await waitSource('<h1>Hi there</h1>', 'text written');
   await frame.locator('h1', { hasText: 'Hi there' }).waitFor();
   await shot('manual-edit-content');
@@ -359,29 +380,27 @@ try {
   await waitSource('<h1>Hi there</h1>', 'redone');
   results.manualUndo = 'undo, redo';
 
-  // Link: label and href in one edit.
-  await layer(LINK).click();
+  // Link: its address.
+  await pickLayer(LINK);
   await element.and(page.locator('[data-tag="a"]')).waitFor();
-  await panel.getByTestId('manual-text').fill('Our menu');
   await panel.getByTestId('manual-href').fill('/menu.html');
-  await panel.getByTestId('manual-apply-content').click();
-  await waitSource('<a href="/menu.html">Our menu</a>', 'link written');
-  await frame.locator('a', { hasText: 'Our menu' }).waitFor();
+  await saveEdit(panel);
+  await waitSource('<a href="/menu.html">', 'link written');
+  await frame.locator('a[href="/menu.html"]').waitFor();
 
   // Style: one property, written inline.
-  await layer(LEAD).click();
+  await pickLayer(LEAD);
   await element.and(page.locator('[data-tag="p"]')).waitFor();
-  await panel.getByTestId('manual-tab-style').click();
   await panel.getByTestId('manual-style-font-size').fill('30px');
   await panel.getByTestId('manual-style-font-size').press('Enter');
-  await panel.getByTestId('manual-apply-style').click();
+  await saveEdit(panel);
   await waitSource('<p class="lead" style="font-size: 30px">Fresh leaves daily.</p>', 'style written');
 
   // Attributes: the JSON, edited.
-  await panel.getByTestId('manual-tab-attributes').click();
+  await openView(panel, 'attributes');
   await until(async () => (await panel.getByTestId('manual-attributes').inputValue()).includes('"class": "lead"'), 'attributes read');
   await panel.getByTestId('manual-attributes').fill('{"class": "lead big", "title": "Fresh", "style": "font-size: 30px"}');
-  await panel.getByTestId('manual-apply-attributes').click();
+  await saveEdit(panel);
   await waitSource('class="lead big"', 'attributes written');
   assert.ok((await fileText('page.html')).includes('title="Fresh"'));
   await shot('manual-edit-attributes');
@@ -400,33 +419,36 @@ try {
   results.manualAttrsUndo = 'field follows undo and redo';
 
   // Html: the section's source HTML replaced; its data-od-id stays.
-  await layer(HERO).click();
+  await pickLayer(HERO);
   await element.and(page.locator('[data-tag="section"]')).waitFor();
-  await panel.getByTestId('manual-tab-html').click();
+  await openView(panel, 'html');
   await until(async () => (await panel.getByTestId('manual-html').inputValue()).startsWith('<section data-od-id="hero">'), 'html read');
   await panel.getByTestId('manual-html').fill('<div class="hero"><p>Brewed fresh.</p></div>');
-  await panel.getByTestId('manual-apply-html').click();
+  await saveEdit(panel);
   await waitSource('<div class="hero" data-od-id="hero"><p>Brewed fresh.</p></div>', 'html written');
   await shot('manual-edit-html');
   await panel.getByTestId('manual-html').fill('<p>a</p><p>b</p>');
-  await panel.getByTestId('manual-apply-html').click();
+  await saveEdit(panel);
   await page.getByTestId('manual-error').getByText('exactly one element', { exact: false }).waitFor();
 
   // Image: upload a new one; its src is the stored file, relative to the page.
-  await layer(IMG).click();
+  await pickLayer(IMG);
   await element.and(page.locator('[data-tag="img"]')).waitFor();
   // The refused HTML is kept with its element until it is let go.
-  await panel.getByTestId('manual-other').waitFor();
-  await panel.getByTestId('manual-other-discard').click();
-  await panel.getByTestId('manual-others').waitFor({ state: 'detached' });
-  await panel.getByTestId('manual-tab-content').click();
+  const count = () => page.getByTestId('manual-save').getAttribute('data-count');
+  assert.equal(await count(), '1');
+  await saveEdit(panel);
+  await page.getByTestId('manual-other').getByText('<div>').waitFor();
+  await page.getByTestId('manual-other-discard').click();
+  await page.getByTestId('manual-error').waitFor({ state: 'detached' });
+  assert.equal(await count(), '0');
   await panel.getByTestId('manual-image-input').setInputFiles({ name: 'new-logo.png', mimeType: 'image/png', buffer: PNG });
   await waitSource('src="assets/new-logo.png"', 'image swapped');
   assert.ok((await api('/files')).files.some((f) => f.path === 'assets/new-logo.png'), 'uploaded file stored');
   results.manualTabs = 'content, link, style, attributes, html, image upload';
 
   // Delete an element.
-  await layer('[data-od-id="hero"] > p:nth-of-type(1)').click();
+  await pickLayer('[data-od-id="hero"] > p:nth-of-type(1)');
   await element.and(page.locator('[data-tag="p"]')).waitFor();
   await page.getByTestId('manual-delete').click();
   await waitSource('Brewed fresh.', 'element deleted', false);
@@ -636,18 +658,17 @@ try {
   await pickTool(page, 'edit-mode');
   await frame.locator('#pick').click();
   await element.and(page.locator('[data-tag="p"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
-  await panel.getByTestId('manual-text').fill('Typed not applied');
+  await openView(panel, 'html');
+  const typed = '<p id="pick" style="font-size:24px">Typed not applied</p>';
+  await panel.getByTestId('manual-html').fill(typed);
   await away();
-  await until(async () => (await panel.getByTestId('manual-text').count()) === 0
-    || (await panel.getByTestId('manual-text').inputValue()) !== 'Typed not applied', 'other.html shows none of it');
+  await until(async () => (await panel.getByTestId('manual-html').count()) === 0
+    || (await panel.getByTestId('manual-html').inputValue()) !== typed, 'other.html shows none of it');
   await back();
   await frame.locator('#pick').waitFor();
-  await until(async () => (await panel.getByTestId('manual-text').inputValue()) === 'Typed not applied', 'the change came back');
-  await until(async () => {
-    await panel.getByTestId('manual-apply-content').click();
-    return (await fileText('draft.html')).includes('Typed not applied');
-  }, 'applied to draft.html');
+  await until(async () => (await panel.getByTestId('manual-html').inputValue()) === typed, 'the change came back');
+  await saveEdit(panel);
+  await until(async () => (await fileText('draft.html')).includes(typed), 'applied to draft.html');
   assert.equal(await fileText('other.html'), OTHER, 'other.html untouched');
   // A request held until the test lets it go (`release`); `hit` once sent.
   const held = async (match) => {
@@ -1016,7 +1037,6 @@ paint();
   await pickTool(page, 'edit-mode');
   await frame.locator('.slide.active img').click();
   await element.and(page.locator('[data-tag="img"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
   await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
   await watchCounter();
   await panel.getByTestId('manual-image-input').setInputFiles({ name: 'slide-four.png', mimeType: 'image/png', buffer: PNG });
@@ -1602,14 +1622,15 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await pickTool(desk, 'edit-mode');
   await until(async () => {
     await deskPage.locator('h1').click();
-    await desk.getByTestId('manual-tab-content').click({ timeout: 2000 });
-    return (await desk.getByTestId('manual-text').count()) > 0;
+    await desk.getByTestId('manual-element').waitFor({ timeout: 2000 });
+    await openView(desk.getByTestId('tool-panel'), 'html');
+    return (await desk.getByTestId('manual-html').count()) > 0;
   }, 'the manual edit picks the heading', 15_000);
   // The panel settles after the pick; type once the field keeps it.
   await until(async () => {
-    await desk.getByTestId('manual-text').fill('Not applied yet');
+    await desk.getByTestId('manual-html').fill('Not applied yet');
     await sleep(500);
-    return (await desk.getByTestId('manual-text').inputValue()) === 'Not applied yet';
+    return (await desk.getByTestId('manual-html').inputValue()) === 'Not applied yet';
   }, 'the manual edit keeps the typed text', 15_000);
   await desk.evaluate(() => { window.__beforeReload = true; });
   await menuReload();
@@ -1617,7 +1638,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   assert.ok((await desk.evaluate(() => window.__shellCalls)).includes('reload_ack'), 'the page answers Reload');
   await desk.getByTestId('leave-stay').click();
   await stays(() => desk.evaluate(() => window.__beforeReload === true), 'Cancel keeps the page');
-  assert.equal(await desk.getByTestId('manual-text').inputValue(), 'Not applied yet', 'Cancel keeps the edit');
+  assert.equal(await desk.getByTestId('manual-html').inputValue(), 'Not applied yet', 'Cancel keeps the edit');
   await menuReload();
   await desk.getByTestId('leave-go').click();
   await until(() => desk.evaluate(() => window.__beforeReload !== true).catch(() => false), 'Leave reloads the page');
@@ -1645,13 +1666,14 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await pickTool(desk, 'edit-mode');
   await until(async () => {
     await deskPage.locator('h1').click();
-    await desk.getByTestId('manual-tab-content').click({ timeout: 2000 });
-    return (await desk.getByTestId('manual-text').count()) > 0;
+    await desk.getByTestId('manual-element').waitFor({ timeout: 2000 });
+    await openView(desk.getByTestId('tool-panel'), 'html');
+    return (await desk.getByTestId('manual-html').count()) > 0;
   }, 'the manual edit picks the heading again', 15_000);
   await until(async () => {
-    await desk.getByTestId('manual-text').fill('Typed before quitting');
+    await desk.getByTestId('manual-html').fill('Typed before quitting');
     await sleep(500);
-    return (await desk.getByTestId('manual-text').inputValue()) === 'Typed before quitting';
+    return (await desk.getByTestId('manual-html').inputValue()) === 'Typed before quitting';
   }, 'the manual edit keeps the text typed before quitting', 15_000);
   await until(async () => (await lastUnsaved()) === 'set_unsaved true', 'the page tells the shell it holds work not saved');
   const before = (await answers()).length;
@@ -1661,7 +1683,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   assert.deepEqual((await answers()).slice(before), ['close_answer asking'], 'the page says it asks, so the shell waits');
   await desk.getByTestId('leave-stay').click();
   await until(async () => (await answers()).at(-1) === 'close_answer stay', 'Cancel tells the shell to stay');
-  assert.equal(await desk.getByTestId('manual-text').inputValue(), 'Typed before quitting', 'Cancel keeps the edit');
+  assert.equal(await desk.getByTestId('manual-html').inputValue(), 'Typed before quitting', 'Cancel keeps the edit');
   assert.equal(await desk.getByTestId('leave-dialog').count(), 0, 'Cancel closes the question');
   // Close the window: Leave tells the shell to go.
   await menu('close');
@@ -2019,7 +2041,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await page.reload();
   await row('page.html').click();
   await pickTool(page, 'edit-mode');
-  await page.getByTestId('manual-edit-panel').getByText('Bấm một phần tử trên preview hoặc chọn một layer.').waitFor();
+  await page.getByTestId('edit-hint').getByText('Bấm vào chữ, ảnh hoặc khung trên trang.').waitFor();
   assert.match(await toolAttr(page, 'comments-tab', 'text'), /^Mọi bình luận/);
   await shot('manual-edit-vi');
   results.vi = 'ok';

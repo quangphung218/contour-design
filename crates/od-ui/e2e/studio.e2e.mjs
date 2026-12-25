@@ -1135,7 +1135,7 @@ try {
   await pickTool(page, 'tweaks-toggle');
   results.tweaks = 'ok';
 
-  // The Style tab: override color and font size, reset one, extract, save.
+  // The edit strip: override color and font size, reset one, extract, save.
   const title = frame.locator('#title');
   await pickTool(page, 'edit-mode');
   await page.waitForTimeout(150);
@@ -1148,6 +1148,7 @@ try {
   await page.getByTestId('manual-style-font-size').fill('48px');
   await page.getByTestId('manual-style-font-size').press('Tab');
   await until(async () => (await css(title, 'font-size')) === '48px', 'inspect font size');
+  await page.getByTestId('manual-all').click();
   await page.getByTestId('manual-style-reset-font-size').click();
   await until(async () => (await css(title, 'font-size')) === sizeBefore, 'font size reset');
   await page.getByTestId('style-extract').click();
@@ -1160,8 +1161,9 @@ try {
     await sleep(1000);
     await r.continue();
   });
-  await page.getByTestId('manual-apply-style').click();
-  await page.getByTestId('tool-status').getByText('index.html').waitFor();
+  await page.getByTestId('manual-save').click();
+  const savedHere = page.locator('[data-testid="manual-saved"][title*="index.html"]');
+  await savedHere.waitFor();
   // "Saved to index.html" belongs to that file: another tab does not show it.
   const openFile = async (query, name) => {
     await page.keyboard.press('Control+p');
@@ -1170,9 +1172,9 @@ try {
     await page.locator('.tab.active', { hasText: name }).waitFor();
   };
   await openFile('deck', 'deck.html');
-  await until(async () => (await page.getByTestId('tool-status').getByText('index.html').count()) === 0, 'saved note stays on its file');
+  await until(async () => (await savedHere.count()) === 0, 'saved note stays on its file');
   await openFile('idx', 'index.html');
-  await page.getByTestId('tool-status').getByText('index.html').waitFor();
+  await savedHere.waitFor();
   await until(async () => indexOnDisk().includes('<h1 id="title" style="color: rgb(10, 125, 59)">'), 'style saved to source');
   let history = await (await fetch(`${BASE}/api/projects/${pid}/files/index.html/versions`)).json();
   let latest = history.versions[history.versions.length - 1];

@@ -1,37 +1,15 @@
-//! Manual edit's pure parts (upstream `ManualEditPanel`): what kind of
-//! element is selected, the Attributes tab's JSON against the source, an
-//! image's `src` relative to the page, and the undo/redo history of the
-//! versions each edit wrote.
+//! Manual edit's pure parts (upstream `ManualEditPanel`): the attributes'
+//! JSON against the source, an image's `src` relative to the page, what is
+//! typed for an element and the edits that write it, and the undo/redo
+//! history of the versions each edit wrote. The controls of each kind of
+//! element are in [`crate::strip`].
 
 use crate::element_name::{ElementName, Moved};
 use crate::i18n::{T, t, tf};
 use od_contracts::{ElementPlace, SourceAttribute, SourceEdit, SourceElementResponse};
 use std::collections::BTreeMap;
 
-/// What the Content tab offers for the selected element.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Text,
-    Link,
-    Image,
-    Container,
-}
-
-impl Kind {
-    /// From the source element: `<a>` and `<img>` by tag, else text when it
-    /// has no child elements.
-    #[must_use]
-    pub fn of(tag: &str, text_only: bool) -> Self {
-        match tag {
-            "a" => Self::Link,
-            "img" => Self::Image,
-            _ if text_only => Self::Text,
-            _ => Self::Container,
-        }
-    }
-}
-
-/// The source attributes as the Attributes tab's JSON object.
+/// The source attributes as a JSON object.
 #[must_use]
 pub fn attributes_json(attrs: &[SourceAttribute]) -> String {
     let map: serde_json::Map<String, serde_json::Value> = attrs
@@ -209,10 +187,10 @@ impl History {
     }
 }
 
-/// The Content, Attributes and Html drafts of the picked element.
+/// What is typed for the picked element: the address of a link, the source
+/// and the text of a picture, the attributes as JSON, the HTML.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Drafts {
-    pub text: String,
     pub href: String,
     pub src: String,
     pub alt: String,
@@ -232,7 +210,6 @@ impl Drafts {
                 .unwrap_or_default()
         };
         Self {
-            text: el.text.clone(),
             href: attr("href"),
             src: attr("src"),
             alt: attr("alt"),
@@ -242,18 +219,13 @@ impl Drafts {
     }
 }
 
-/// Same meaning: text as saved (trimmed), attributes as JSON objects (key
-/// order and layout aside); the rest as written.
-fn text_same(a: &str, b: &str) -> bool {
-    a.trim() == b.trim()
-}
-
 /// `s` as the source check reads a text: runs of blanks are one space.
 #[must_use]
 pub fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The same attributes, whatever the order of the keys and the layout.
 fn json_same(a: &str, b: &str) -> bool {
     match (
         serde_json::from_str::<serde_json::Value>(a),
@@ -272,11 +244,6 @@ fn json_same(a: &str, b: &str) -> bool {
 pub fn refreshed(clean: &Drafts, typed: &Drafts, after: &Drafts) -> Drafts {
     let pick = |same: bool, t: &String, a: &String| if same { a.clone() } else { t.clone() };
     Drafts {
-        text: pick(
-            text_same(&typed.text, &clean.text),
-            &typed.text,
-            &after.text,
-        ),
         href: pick(typed.href == clean.href, &typed.href, &after.href),
         src: pick(typed.src == clean.src, &typed.src, &after.src),
         alt: pick(typed.alt == clean.alt, &typed.alt, &after.alt),
@@ -463,34 +430,94 @@ impl DraftBook {
     }
 
     /// The text of the element at the drafts' path was changed in the page
-    /// from `before` to `text`: a text field with nothing typed follows, the
-    /// rest stays. An element that did not read `before` is another one.
-    pub fn retext(&mut self, typed: &mut Drafts, before: &str, text: &str) {
-        let Some(clean) = &mut self.clean else {
-            return;
-        };
-        if self.ident.text != one_line(before) {
-            return;
+    /// from `before` to `text`. An element that did not read `before` is
+    /// another one.
+    pub fn retext(&mut self, before: &str, text: &str) {
+        if self.clean.is_some() && self.ident.text == one_line(before) {
+            self.ident.text = one_line(text);
         }
-        self.ident.text = one_line(text);
-        if text_same(&typed.text, &clean.text) {
-            text.clone_into(&mut typed.text);
-        }
-        text.clone_into(&mut clean.text);
     }
 
-    /// True when `typed` holds a change not applied yet: a field differs
-    /// from what it held when last clean.
+    /// How many changes `typed` holds that are not written yet: the fields
+    /// that differ from what they held when last clean.
+    #[must_use]
+    pub fn changes(&self, typed: &Drafts) -> usize {
+        self.clean.as_ref().map_or(0, |clean| {
+            [
+                typed.href != clean.href,
+                typed.src != clean.src,
+                typed.alt != clean.alt,
+                !json_same(&typed.attrs, &clean.attrs),
+                typed.html != clean.html,
+            ]
+            .into_iter()
+            .filter(|changed| *changed)
+            .count()
+        })
+    }
+
+    /// True when `typed` holds a change not written yet.
     #[must_use]
     pub fn dirty(&self, typed: &Drafts) -> bool {
-        self.clean.as_ref().is_some_and(|clean| {
-            !text_same(&typed.text, &clean.text)
-                || typed.href != clean.href
-                || typed.src != clean.src
-                || typed.alt != clean.alt
-                || !json_same(&typed.attrs, &clean.attrs)
-                || typed.html != clean.html
-        })
+        self.changes(typed) > 0
+    }
+
+    /// The edit that writes only the picture of `typed`, if it is another
+    /// one than the source has.
+    #[must_use]
+    pub fn picture(&self, typed: &Drafts) -> Option<SourceEdit> {
+        let only = Drafts {
+            src: typed.src.clone(),
+            ..self.clean.clone()?
+        };
+        self.edit(&only).ok()?.map(|(edit, _)| edit)
+    }
+
+    /// The edit that writes `typed`, and which drafts it holds; `None` when
+    /// nothing is to write. It says what the element read as: the tag, the
+    /// text and the place. New HTML goes alone, and the other drafts of the
+    /// element stay to write: they may say otherwise than that HTML does.
+    ///
+    /// # Errors
+    /// The attributes are not a JSON object of strings.
+    pub fn edit(&self, typed: &Drafts) -> Result<Option<(SourceEdit, Part)>, String> {
+        let Some(clean) = self.clean.as_ref().filter(|_| self.dirty(typed)) else {
+            return Ok(None);
+        };
+        let mut edit = SourceEdit {
+            expect_tag: Some(self.ident.tag.clone()),
+            expect_text: Some(self.ident.text.clone()),
+            expect_place: self.ident.place,
+            ..SourceEdit::default()
+        };
+        if typed.html != clean.html {
+            edit.outer_html = Some(typed.html.clone());
+            return Ok(Some((edit, Part::Html)));
+        }
+        if !json_same(&typed.attrs, &clean.attrs) {
+            let now: Vec<SourceAttribute> = self
+                .ident
+                .attrs
+                .iter()
+                .map(|(name, value)| SourceAttribute {
+                    name: name.clone(),
+                    value: value.clone(),
+                })
+                .collect();
+            edit.attributes = attribute_changes(&now, &typed.attrs)?;
+        }
+        // A field of its own says more than the JSON, which holds it too.
+        for (name, was, now) in [
+            ("href", &clean.href, &typed.href),
+            ("src", &clean.src, &typed.src),
+            ("alt", &clean.alt, &typed.alt),
+        ] {
+            if was != now {
+                let value = (!now.is_empty()).then(|| now.clone());
+                edit.attributes.insert(name.to_owned(), value);
+            }
+        }
+        Ok((!edit.attributes.is_empty()).then_some((edit, Part::Attributes)))
     }
 
     /// Images uploaded for `page` and deleted since (`gone`: the page's
@@ -516,27 +543,25 @@ impl DraftBook {
             return;
         };
         match part {
-            Part::Content => {
-                clean.text.clone_from(&sent.text);
+            Part::Attributes => {
                 clean.href.clone_from(&sent.href);
                 clean.src.clone_from(&sent.src);
                 clean.alt.clone_from(&sent.alt);
+                clean.attrs.clone_from(&sent.attrs);
             }
-            Part::Attributes => clean.attrs.clone_from(&sent.attrs),
+            Part::Picture => clean.src.clone_from(&sent.src),
             Part::Html => clean.html.clone_from(&sent.html),
-            Part::None => {}
         }
     }
 }
 
-/// Which drafts a write sends: the Content tab's fields, the Attributes
-/// JSON, the Html, or none (a style, a delete, an undo or redo).
+/// Which drafts of an element a write sends: its attributes (the JSON and
+/// the fields of single ones), a picture just uploaded, or its HTML.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
-    Content,
     Attributes,
+    Picture,
     Html,
-    None,
 }
 
 /// What a manual version did, as History shows it: `Image → x.png` for a
@@ -625,7 +650,7 @@ mod tests {
         let now = refreshed(&before, &typed, &after);
         assert_eq!(now.attrs, typed.attrs, "what the user typed stays");
         assert_eq!(now.html, after.html, "untouched fields follow the source");
-        assert_eq!(now.text, after.text);
+        assert_eq!(now.alt, after.alt);
         // Nothing typed: everything follows the source.
         assert_eq!(refreshed(&before, &before, &after), after);
     }
@@ -657,7 +682,6 @@ mod tests {
         book.written(part, &ui); // Apply succeeded.
         ui = book.read(&ui, written, true); // The reload's read.
         assert_eq!(field(&ui), field(&Drafts::of(written)), "after apply");
-        book.written(Part::None, &ui); // Undo succeeded.
         ui = book.read(&ui, original, true);
         assert_eq!(field(&ui), field(&Drafts::of(original)), "after undo");
     }
@@ -699,21 +723,20 @@ mod tests {
     }
 
     #[test]
-    fn text_follows_the_source_after_apply_and_undo() {
+    fn an_address_follows_the_source_after_a_save_and_its_undo() {
         apply_then_undo(
-            &el_with(vec![], "<p>Hello</p>", "Hello"),
-            // Saved trimmed.
-            &el_with(vec![], "<p>Hi there</p>", "Hi there"),
-            Part::Content,
-            |d| d.text = "  Hi there ".into(),
-            |d| d.text.clone(),
+            &el_with(vec![attr("href", "a.html")], "<a>Hi</a>", "Hi"),
+            &el_with(vec![attr("href", "b.html")], "<a>Hi</a>", "Hi"),
+            Part::Attributes,
+            |d| d.href = "b.html".into(),
+            |d| d.href.clone(),
         );
     }
 
-    /// QA-006: an Apply in one tab, or typing while it saves, must not
-    /// wipe what was typed and not applied in another tab.
+    /// QA-006: a write of one field, or typing while it saves, must not
+    /// wipe what was typed and not written in another field.
     #[test]
-    fn a_write_keeps_what_another_tab_has_typed() {
+    fn a_write_keeps_what_another_field_has_typed() {
         let original = el_with(
             vec![attr("class", "lead")],
             "<p class=\"lead\">Fresh</p>",
@@ -724,30 +747,29 @@ mod tests {
             "<p class=\"lead\" title=\"Fresh\">Fresh</p>",
             "Fresh",
         );
-        // Content typed, then Attributes applied.
+        // HTML typed, then the attributes written.
         let mut book = DraftBook::default();
         let mut ui = book.read(&Drafts::default(), &original, false);
-        ui.text = "Typed but not applied yet".into();
+        ui.html = "Typed but not applied yet".into();
         ui.attrs = r#"{"class":"lead","title":"Fresh"}"#.into();
         let sent = ui.clone();
         book.written(Part::Attributes, &sent);
         ui = book.read(&ui, &titled, true);
-        assert_eq!(ui.text, "Typed but not applied yet");
+        assert_eq!(ui.html, "Typed but not applied yet");
         assert_eq!(ui.attrs, Drafts::of(&titled).attrs);
         // Typed while the write saved: the drafts sent are what is clean.
         let mut book = DraftBook::default();
         let mut ui = book.read(&Drafts::default(), &original, false);
         ui.attrs = r#"{"class":"lead","title":"Fresh"}"#.into();
         let sent = ui.clone();
-        ui.text = "Typed during the save".into();
+        ui.html = "Typed during the save".into();
         book.written(Part::Attributes, &sent);
         ui = book.read(&ui, &titled, true);
-        assert_eq!(ui.text, "Typed during the save");
+        assert_eq!(ui.html, "Typed during the save");
         // A style write marks no draft clean.
         let mut book = DraftBook::default();
         let mut ui = book.read(&Drafts::default(), &original, false);
-        ui.text = "Still typing this".into();
-        book.written(Part::None, &ui);
+        ui.html = "Still typing this".into();
         ui = book.read(
             &ui,
             &el_with(
@@ -757,7 +779,7 @@ mod tests {
             ),
             true,
         );
-        assert_eq!(ui.text, "Still typing this");
+        assert_eq!(ui.html, "Still typing this");
     }
 
     #[test]
@@ -773,20 +795,67 @@ mod tests {
         assert!(!book.dirty(&ui));
         // Layout and spaces aside, the same values are not a change.
         ui.attrs = r#"{"class":"lead"}"#.into();
-        ui.text = " Fresh ".into();
         assert!(!book.dirty(&ui));
-        ui.text = "Not applied".into();
-        assert!(book.dirty(&ui));
-        book.written(Part::Content, &ui);
+        ui.alt = "Not applied".into();
+        ui.href = "b.html".into();
+        assert_eq!(book.changes(&ui), 2);
+        book.written(Part::Attributes, &ui);
         assert!(!book.dirty(&ui));
     }
 
+    /// What Save sends for an element: what is typed for it, with what tells
+    /// it from another one.
     #[test]
-    fn kinds_follow_tag_and_children() {
-        assert_eq!(Kind::of("a", false), Kind::Link);
-        assert_eq!(Kind::of("img", false), Kind::Image);
-        assert_eq!(Kind::of("h1", true), Kind::Text);
-        assert_eq!(Kind::of("section", false), Kind::Container);
+    fn a_draft_makes_the_edit_that_writes_it() {
+        let place = ElementPlace {
+            twin: true,
+            own: 1,
+            before: 2,
+            after: 3,
+        };
+        let mut link = el_with(
+            vec![attr("class", "x"), attr("href", "a.html")],
+            "<a class=\"x\" href=\"a.html\">Go</a>",
+            "Go",
+        );
+        link.tag = "a".into();
+        link.place = Some(place);
+        let mut book = DraftBook::default();
+        let clean = book.read(&Drafts::default(), &link, false);
+        assert_eq!(book.edit(&clean), Ok(None), "nothing typed");
+        let mut typed = clean.clone();
+        typed.attrs = r#"{"class":"y","href":"json.html","title":"T"}"#.into();
+        typed.href = "field.html".into();
+        let (edit, part) = book.edit(&typed).unwrap().unwrap();
+        assert_eq!(part, Part::Attributes);
+        assert_eq!(edit.expect_tag.as_deref(), Some("a"));
+        assert_eq!(edit.expect_text.as_deref(), Some("Go"));
+        assert_eq!(edit.expect_place, Some(place), "every write says its place");
+        assert_eq!(
+            edit.attributes,
+            BTreeMap::from([
+                ("class".into(), Some("y".into())),
+                ("href".into(), Some("field.html".into())),
+                ("title".into(), Some("T".into())),
+            ])
+        );
+        // An address emptied goes.
+        let none = Drafts {
+            href: String::new(),
+            ..clean.clone()
+        };
+        let (edit, _) = book.edit(&none).unwrap().unwrap();
+        assert_eq!(edit.attributes, BTreeMap::from([("href".into(), None)]));
+        // New HTML goes alone; the address stays to write.
+        typed.html = "<a>New</a>".into();
+        let (edit, part) = book.edit(&typed).unwrap().unwrap();
+        assert_eq!(part, Part::Html);
+        assert_eq!(edit.outer_html.as_deref(), Some("<a>New</a>"));
+        assert!(edit.attributes.is_empty() && edit.expect_place.is_some());
+        book.written(part, &typed);
+        assert_eq!(book.changes(&typed), 2, "the JSON and the address");
+        typed.attrs = "{".into();
+        assert!(book.edit(&typed).is_err());
     }
 
     #[test]
@@ -866,7 +935,7 @@ mod tests {
             .insert("src".into(), Some("../assets/anh-quan.png?v=2".into()));
         image.attributes.insert("alt".into(), Some("Quán".into()));
         assert_eq!(
-            version_label(&[image], "Content", Some(1)),
+            version_label(&[image], "Attributes", Some(1)),
             "Image → anh-quan.png · slide 2"
         );
         let text = SourceEdit {
@@ -874,11 +943,11 @@ mod tests {
             ..SourceEdit::default()
         };
         assert_eq!(
-            version_label(std::slice::from_ref(&text), "Content", Some(3)),
+            version_label(std::slice::from_ref(&text), "Style", Some(3)),
             "Text · slide 4"
         );
         assert_eq!(
-            version_label(std::slice::from_ref(&text), "Content", None),
+            version_label(std::slice::from_ref(&text), "Style", None),
             "Text"
         );
         let mut styled = text;
@@ -1015,19 +1084,15 @@ mod tests {
         let mut book = DraftBook::default();
         let mut typed = book.read(&Drafts::default(), &el, true);
         typed.attrs = "{\"id\":\"x\"}".into();
-        book.retext(&mut typed, "Old", "New");
-        assert_eq!(typed.text, "New", "nothing typed there: it follows");
+        book.retext("Old", "New");
         assert!(book.dirty(&typed), "the attributes are still to apply");
         let now = SourceElementResponse {
             text: "New".into(),
             ..el
         };
         assert!(book.is_for(&now));
-        typed.text = "Mine".into();
-        book.retext(&mut typed, "New", "Newer");
-        assert_eq!(typed.text, "Mine");
         // Another element is at that path: nothing of it is this one's.
-        book.retext(&mut typed, "Third", "Third retyped");
+        book.retext("Third", "Third retyped");
         assert!(!book.is_for(&SourceElementResponse {
             text: "Third retyped".into(),
             outer_html: "<p>Third retyped</p>".into(),

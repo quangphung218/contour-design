@@ -86,7 +86,7 @@ const KEPT: &[Kept] = &[
     (
         "app/manual_edit.rs",
         "self.tasks",
-        "manual_save_content",
+        "save_picture",
         1,
         "the upload goes first; putting it in the page reads the panel's selected \
          element, and the image is a draft image released with the page",
