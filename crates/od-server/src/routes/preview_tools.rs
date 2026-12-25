@@ -32,7 +32,7 @@ use od_export::Renderer;
 use od_preview::A11Y_JS;
 use od_preview::lint::{lint_artifact, render_for_agent};
 use od_preview::slide_order::{move_slide, moved_place, slide_count};
-use od_preview::source_patch::{PatchError, apply_edits, follow_places};
+use od_preview::source_patch::{PatchError, apply_edits, follow_places, is_made};
 use od_store::Store;
 use std::collections::HashSet;
 use std::path::{Path as FsPath, PathBuf};
@@ -225,16 +225,23 @@ pub(crate) fn patch_err(err: PatchError) -> ApiErr {
 
 /// [`patch_err`] of an element the preview shows. One the source does not
 /// have gets a code of its own (#692), unless it `was_there`, or may have
-/// been: then the file changed since, as for the other refusals.
-pub(crate) fn element_err(err: PatchError, was_there: bool) -> ApiErr {
-    match err {
-        PatchError::NotFound(_) if !was_there => ApiErr::new(
+/// been: then the file changed since, as for the other refusals. One that a
+/// script made never was. `shown`: the file is the page the preview shows, so
+/// an element that reads otherwise there was changed by a script too (#705).
+pub(crate) fn element_err(err: PatchError, was_there: bool, shown: bool) -> ApiErr {
+    let by_script = match &err {
+        PatchError::NotFound(at) => !was_there || is_made(at),
+        PatchError::TextMismatch { .. } | PatchError::TagMismatch { .. } => shown,
+        _ => false,
+    };
+    if by_script {
+        return ApiErr::new(
             StatusCode::CONFLICT,
             ErrorCode::ElementNotInSource,
             err.to_string(),
-        ),
-        _ => patch_err(err),
+        );
     }
+    patch_err(err)
 }
 
 /// Whether the source may have had the element `err` misses when its edit
@@ -290,7 +297,10 @@ async fn source_edits(
             made.set(false);
             let out = apply_edits(html, &req.edits).map_err(|e| {
                 let there = was_there(&e, html, &req);
-                element_err(e, there)
+                // A style or an attribute says what the source read then.
+                let shown = req.edits.iter().all(|e| e.text.is_some())
+                    && req.page.as_deref() == Some(cas::tag_of(html.as_bytes()).as_str());
+                element_err(e, there, shown)
             })?;
             // Before the page is written, and the page only once they are
             // marked: an unmarked hold goes back to the draft at the next

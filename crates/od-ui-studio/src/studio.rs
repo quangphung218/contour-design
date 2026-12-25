@@ -1804,7 +1804,7 @@ impl StudioCtx {
                     self.pick_for_comment(picked);
                 } else if self.tools.tool.get_untracked() == Some(Tool::Edit) {
                     self.tools.pressed();
-                    self.manual_select(&picked.selector, false);
+                    self.manual_select(&picked.name(), false);
                 }
             }
             (Source::Thumb(i), BridgeMsg::DeckReady { .. }) => {

@@ -16,6 +16,9 @@
   // copies it puts there.
   var NESTED = false;
   var SOURCE = '';
+  // The page's elements carry their numbers in the source (od-preview
+  // `source_marks`): see "Source elements".
+  var MARKED = false;
   try {
     var own = document.currentScript;
     if (own && own.hasAttribute('data-od-key')) {
@@ -25,6 +28,8 @@
     if (own) {
       NESTED = own.hasAttribute('data-od-nested');
       SOURCE = own.textContent || '';
+      MARKED = !!EDIT_KEY && own.hasAttribute('data-od-marks');
+      own.removeAttribute('data-od-marks');
     }
   } catch (_) {}
   // Whether this frame may name a link to open: the host's keyed frame, or
@@ -61,6 +66,125 @@
     try {
       host.postMessage(msg, '*');
     } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------
+  // Source elements (#704). The page's scripts move, copy, wrap and make
+  // elements, so an element's place in the page is not its place in the
+  // source. The daemon marks each start tag of the source with its number and
+  // its place there. A path made of these names it to the daemon also where
+  // the browser reads the page otherwise (a `<p>` ends at a `<div>`, #704).
+  // The marks are read and taken off before any script of the page runs: the
+  // parser lets a mutation observer run before each script, and the listener
+  // below is the first of its event. From then on an element
+  // is known by its node: `recOf` has those of the source, a copy or an
+  // element a script made is not in it.
+  // ---------------------------------------------------------------------
+  var MARK = 'data-od-n';
+  // Ends the path of an element a script made (od-preview `source_patch`).
+  // Both match any element, so the path still finds it in the page.
+  var MADE = ':not([data-od-made])';
+  // One a script made again as an element of the source that is gone was.
+  var REMADE = ':not([data-od-remade])';
+  // Tags the daemon does not mark (od-preview `source_marks`).
+  var UNMARKED = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|META|LINK|TITLE|BASE)$/;
+  // Elements the parser makes where the source has no tag for them.
+  var IMPLIED = /^(HEAD|BODY|TBODY|TR|COLGROUP)$/;
+  var recOf = new WeakMap(); // element -> its record
+  var rootRec = null;
+  var bodyRec = null;
+  var headRec = null;
+  var byNumber = Object.create(null); // the records of the marks read so far
+  var bySource = null; // path in the source -> element, made when asked for
+
+  // `el` is the next one of its tag in `parent`, as the page was loaded.
+  // `up` and `step`: what it is in, in the source, and its step from there.
+  // The parser's own (a `<tbody>` left out) have none.
+  function addRec(el, parent, up, step) {
+    var tag = el.tagName.toLowerCase();
+    var nth = parent ? (parent.tags[tag] || 0) + 1 : 1;
+    var rec = {
+      el: el, parent: parent, up: up, step: step, tag: tag, nth: nth,
+      id: el.getAttribute('data-od-id'), tags: Object.create(null), kids: Object.create(null),
+      // Its start tag as loaded, and what the bridge put on it last.
+      attrs: Object.create(null), ours: Object.create(null)
+    };
+    for (var i = 0; i < el.attributes.length; i++) rec.attrs[el.attributes[i].name] = el.attributes[i].value;
+    if (parent) {
+      parent.tags[tag] = nth;
+      parent.kids[tag + ':' + nth] = rec;
+      if (parent === rootRec && tag === 'body') bodyRec = rec;
+      if (parent === rootRec && tag === 'head') headRec = rec;
+      if (rec === bodyRec || rec === headRec) {
+        rec.up = 'html';
+        rec.step = tag + ':nth-of-type(' + nth + ')';
+      }
+    }
+    recOf.set(el, rec);
+    bySource = null;
+    return rec;
+  }
+
+  // The record of the element of the source that `node` is, or is in.
+  function recAround(node) {
+    for (var p = node; p && p.nodeType === 1; p = p.parentNode) {
+      var rec = recOf.get(p);
+      if (rec) return rec;
+      if (IMPLIED.test(p.tagName) && p.parentNode) {
+        var above = recAround(p.parentNode);
+        return above && addRec(p, above);
+      }
+    }
+    return null;
+  }
+
+  function takeMarks(records) {
+    var root = document.documentElement;
+    if (!root) return;
+    if (!rootRec) rootRec = addRec(root, null, null, 'html');
+    // Its own tag comes after the bridge: the attributes are put on it then.
+    if (!rootRec.tags.body) rootRec.id = root.getAttribute('data-od-id');
+    var take = function (node, parent) {
+      if (node.nodeType !== 1 || !node.hasAttribute(MARK)) return;
+      var mark = node.getAttribute(MARK).split(' ');
+      node.removeAttribute(MARK);
+      var above = recAround(parent);
+      // The parser's own copy of a tag left open (`<b>` over two paragraphs)
+      // is in the source once.
+      if (!above || byNumber[mark[0]] || mark.length !== 4) return;
+      byNumber[mark[0]] = addRec(node, above, mark[1], mark[2] + ':nth-of-type(' + mark[3] + ')');
+    };
+    // In the order the parser put them in, and where it did.
+    records.forEach(function (r) {
+      for (var i = 0; i < r.addedNodes.length; i++) take(r.addedNodes[i], r.target);
+    });
+    var left = document.querySelectorAll('[' + MARK + ']');
+    for (var k = 0; k < left.length; k++) take(left[k], left[k].parentNode);
+    // Picked itself, with nothing of the source in it.
+    var body = document.body;
+    if (body && !rootRec.tags.body && body.parentNode === root) addRec(body, rootRec);
+  }
+
+  if (MARKED && typeof MutationObserver === 'function') {
+    var marks = new MutationObserver(takeMarks);
+    marks.observe(document, { childList: true, subtree: true });
+    // Before the scripts that wait for the whole page: the last ones.
+    document.addEventListener('readystatechange', function last() {
+      takeMarks(marks.takeRecords());
+      marks.disconnect();
+      document.removeEventListener('readystatechange', last, true);
+    }, true);
+  } else {
+    MARKED = false;
+  }
+
+  // `change` sets the attribute `name` of `el` for the bridge: a style tried,
+  // the text being typed in. The element is still the same one to
+  // `remadeOf`, and so is one that a script makes again from the page's HTML.
+  function touch(el, name, change) {
+    var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
+    change();
+    if (rec) rec.ours[name] = el.getAttribute(name);
   }
 
   function later(fn, ms) {
@@ -919,7 +1043,7 @@
       });
       if (!used) return;
       list.forEach(function (el, i) {
-        el.classList.toggle(name, i === target);
+        touch(el, 'class', function () { el.classList.toggle(name, i === target); });
       });
     });
   }
@@ -1916,10 +2040,11 @@
     return '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
   }
 
-  function selectorFor(el) {
+  // `plain`: from `html` down, whatever has a `data-od-id`.
+  function selectorFor(el, plain) {
     var parts = [];
     for (var n = el; n && n.nodeType === 1; n = n.parentElement) {
-      if (n.hasAttribute('data-od-id')) {
+      if (!plain && n.hasAttribute('data-od-id')) {
         parts.unshift('[data-od-id=' + quoteAttr(n.getAttribute('data-od-id')) + ']');
         break;
       }
@@ -1934,6 +2059,156 @@
       parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + nth + ')');
     }
     return parts.join(' > ');
+  }
+
+  // The path of `rec` in the source, or null: it is `selectorFor`'s on a
+  // page with no script whose tags are all closed. `plain`: as there.
+  function sourceSelector(rec, plain) {
+    var parts = [];
+    for (var r = rec; r; ) {
+      if (!plain && r.id !== null) {
+        parts.unshift('[data-od-id=' + quoteAttr(r.id) + ']');
+        break;
+      }
+      if (!r.step) return null;
+      parts.unshift(r.step);
+      if (r === rootRec) break;
+      r = r.up === 'body' ? bodyRec : r.up === 'head' ? headRec : r.up === 'html' ? rootRec : byNumber[r.up];
+      if (!r) return null;
+    }
+    return parts.join(' > ');
+  }
+
+  // The element where the page had `rec` as it loaded, in the one its
+  // parent is now.
+  function whereWas(rec) {
+    if (rec.el.isConnected) return rec.el;
+    var above = rec.parent ? whereWas(rec.parent) : null;
+    var nth = 0;
+    for (var c = above && above.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName.toLowerCase() === rec.tag && ++nth === rec.nth) return c;
+    }
+    return null;
+  }
+
+  // Each element of the source by its paths there.
+  function sources() {
+    if (bySource) return bySource;
+    var map = Object.create(null);
+    (function walk(rec) {
+      [sourceSelector(rec), sourceSelector(rec, true)].forEach(function (path) {
+        if (path && !map[path]) map[path] = rec.el;
+      });
+      Object.keys(rec.kids).forEach(function (k) { walk(rec.kids[k]); });
+    })(rootRec);
+    bySource = map;
+    return map;
+  }
+
+  // The record of `el`, or of what the page had at its place as it loaded.
+  function sourceAt(el) {
+    var rec = recOf.get(el);
+    if (rec) return rec;
+    var above = el.parentElement ? sourceAt(el.parentElement) : null;
+    if (!above) return null;
+    var nth = 1;
+    for (var s = el.previousElementSibling; s; s = s.previousElementSibling) {
+      if (s.tagName === el.tagName) nth++;
+    }
+    return above.kids[el.tagName.toLowerCase() + ':' + nth] || null;
+  }
+
+  // Whether `el` has the start tag that `rec` was loaded with, but for what
+  // the bridge set.
+  function sameTag(el, rec) {
+    if (el.tagName !== rec.el.tagName) return false;
+    var names = Object.keys(rec.attrs);
+    for (var i = 0; i < el.attributes.length; i++) names.push(el.attributes[i].name);
+    return names.every(function (name) {
+      var now = el.getAttribute(name);
+      return now === (name in rec.attrs ? rec.attrs[name] : null) || (name in rec.ours && now === rec.ours[name]);
+    });
+  }
+
+  // The same, with each element in it: an image has no text that tells it
+  // from another, nor has a box with only an image in it.
+  function asLoaded(el, rec) {
+    if (!sameTag(el, rec)) return false;
+    var seen = Object.create(null);
+    var kids = 0;
+    for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+      var tag = c.tagName.toLowerCase();
+      if (UNMARKED.test(tag.toUpperCase())) continue;
+      seen[tag] = (seen[tag] || 0) + 1;
+      var kid = rec.kids[tag + ':' + seen[tag]];
+      if (!kid || !asLoaded(c, kid)) return false;
+      kids++;
+    }
+    return kids === Object.keys(rec.kids).length;
+  }
+
+  function only(selector) {
+    var all = document.querySelectorAll(selector);
+    return all.length === 1 ? all[0] : null;
+  }
+
+  function named(id) {
+    return '[data-od-id=' + quoteAttr(id) + ']';
+  }
+
+  // The one rule for an element that a script made (#704): it is the source's
+  // only if that one is gone, was at its place or has its `data-od-id`, and
+  // had the same start tag. The daemon then asks for the same text, and that
+  // no other element of the source has both. All else is the script's. Its
+  // record, or null. `madeAgain` is the way back.
+  function remadeOf(el) {
+    if (recOf.has(el)) return null;
+    var id = el.getAttribute('data-od-id');
+    var own = id !== null && only(named(id)) === el ? sources()[named(id)] : null;
+    var rec = own ? recOf.get(own) : sourceAt(el);
+    return rec && !rec.el.isConnected && asLoaded(el, rec) ? rec : null;
+  }
+
+  // The element that is `rec` again, or null.
+  function madeAgain(rec) {
+    var el = (rec.id !== null && only(named(rec.id))) || whereWas(rec);
+    return el && remadeOf(el) === rec ? el : null;
+  }
+
+  // Whether another element of the page is like `el`, which is `rec` again.
+  function hasTwin(el, rec) {
+    var text = plainText(el);
+    return [].some.call(document.getElementsByTagName(el.tagName), function (o) {
+      return o !== el && sameTag(o, rec) && plainText(o) === text;
+    });
+  }
+
+  // The name edit mode gives `el`, which every write goes by: its path in
+  // the source, wherever a script put it; for an element that a script made,
+  // its path in the page and a mark that says so.
+  function editSelector(el) {
+    if (!MARKED || !rootRec) return selectorFor(el);
+    var rec = recOf.get(el);
+    if (rec) return sourceSelector(rec) || selectorFor(el, true) + MADE;
+    var again = remadeOf(el);
+    var was = again && sourceSelector(again, true);
+    return was ? was + REMADE : selectorFor(el, true) + MADE;
+  }
+
+  // What the host tells `el` by, for as long as it is that element: a script
+  // that makes it again changes its name, not its key. A path in the source
+  // from the nearest `data-od-id`, or from the root when another element of
+  // the source has that one too; the name of one that a script made.
+  function editKey(el) {
+    var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
+    var path = rec && sourceSelector(rec);
+    if (path && sources()[path] !== rec.el) path = sourceSelector(rec, true);
+    return path || editSelector(el);
+  }
+
+  // The key of the element that a message of the host is about.
+  function keyIn(data) {
+    return String(data.element == null ? data.selector || '' : data.element);
   }
 
   var CODE_TAGS = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/;
@@ -1969,7 +2244,8 @@
     var r = el.getBoundingClientRect();
     return {
       odId: el.getAttribute('data-od-id'),
-      selector: selectorFor(el),
+      selector: selectExact ? editSelector(el) : selectorFor(el),
+      element: selectExact ? editKey(el) : null,
       tag: el.tagName.toLowerCase(),
       text: plainText(el),
       rect: { x: r.left, y: r.top, width: r.width, height: r.height }
@@ -2132,7 +2408,7 @@
   // `text`: Find's match, which the element must hold, else none is
   // outlined (no outline rather than a wrong one).
   function mark(selector, scroll, text) {
-    marked = selector ? find(selector) : null;
+    marked = selector ? (editMode ? findEdited(selector) : find(selector)) : null;
     if (marked && text != null && !holdsMatch(marked, text)) marked = null;
     if (!markBox) {
       markBox = document.createElement('div');
@@ -2200,7 +2476,8 @@
         var r = c.getBoundingClientRect();
         if (!hidden && !c.firstElementChild && (r.width < 4 || r.height < 4)) continue;
         out.push({
-          selector: selectorFor(c),
+          selector: editSelector(c),
+          element: editKey(c),
           odId: c.getAttribute('data-od-id'),
           tag: tag.toLowerCase(),
           kind: layerKind(c),
@@ -2753,8 +3030,9 @@
   // ---------------------------------------------------------------------
   // Inspect: read an element's computed style and override it inline.
   // Each override remembers the inline value it replaced, so reset puts
-  // the element back exactly. Overrides are keyed by selector; the host
-  // replays its unsaved ones after a reload.
+  // the element back exactly. Overrides are kept by the element's key, with
+  // the selector it was last named by; the host replays its unsaved ones
+  // after a reload.
   // ---------------------------------------------------------------------
   var INSPECT_PROPS = [
     'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'line-height',
@@ -2762,7 +3040,7 @@
     'width', 'height', 'opacity'
   ];
   var PROP_RE = /^-{0,2}[a-zA-Z][a-zA-Z0-9-]{0,63}$/;
-  var overrides = Object.create(null); // selector -> { prop -> {value, was, wasPriority} }
+  var overrides = Object.create(null); // key -> { selector, props: { prop -> {value, was, wasPriority} } }
 
   function find(selector) {
     try {
@@ -2772,12 +3050,88 @@
     }
   }
 
+  // The element that edit mode names `selector`: the one of the source,
+  // wherever it is now. A script may make an element again after the host
+  // got its name, or not yet have done so on a page that loaded again: the
+  // two names are of one element (`remadeOf`). A path of one that a script
+  // made is else never one of the source.
+  function findEdited(selector) {
+    if (!MARKED || !rootRec) return find(selector);
+    var map = sources();
+    var path = String(selector);
+    var again = path.slice(-REMADE.length) === REMADE;
+    var own = map[again ? path.slice(0, -REMADE.length) : path];
+    if (own) {
+      if (own.isConnected) return own;
+      var rec = recOf.get(own);
+      var now = madeAgain(rec);
+      // Named before a script made it again: which one it is now can be told
+      // only of one alone. The name of one made again says which.
+      return now && (again || !hasTwin(now, rec)) ? now : null;
+    }
+    var el = again ? null : find(path);
+    return el && path.slice(-MADE.length) === MADE && recOf.has(el) ? null : el;
+  }
+
   function isTextOnly(el) {
     if (!el || el.nodeType !== 1 || el.children.length) return false;
     if (/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|TEXTAREA|INPUT|SELECT|HTML|HEAD|BODY)$/.test(el.tagName)) {
       return false;
     }
     return (el.textContent || '').trim().length > 0;
+  }
+
+  // ---------------------------------------------------------------------
+  // Alike (#707): which of the elements that read the same `el` is, for a
+  // request to the AI: its number among them, how many they are, and a text
+  // near it that is near no other (the heading of its card). Null when it is
+  // the only one.
+  // ---------------------------------------------------------------------
+  function nearText(el, others) {
+    var alone = function (node) {
+      return !others.some(function (o) { return node === o || node.contains(o); });
+    };
+    // The first heading in `root`, else its first text, but `el`'s.
+    var read = function (root) {
+      if (root === el) return '';
+      var all = [root].concat([].slice.call(root.querySelectorAll('*')));
+      var texts = all.filter(function (n) {
+        return !n.contains(el) && !el.contains(n) && plainText(n);
+      });
+      var head = texts.filter(function (n) { return /^H[1-6]$/.test(n.tagName); })[0] ||
+        texts.filter(isTextOnly)[0];
+      return head ? plainText(head) : '';
+    };
+    for (var a = el; a && a !== document.body && alone(a); a = a.parentElement) {
+      var text = read(a);
+      if (text) return text;
+      // A heading above it in the same box, with none of the others between.
+      for (var s = a.previousElementSibling; s && alone(s); s = s.previousElementSibling) {
+        if (/^H[1-6]$/.test(s.tagName) && plainText(s)) return plainText(s);
+      }
+    }
+    return '';
+  }
+
+  var MAX_ALIKE_SCAN = 5000;
+
+  function alike(el) {
+    var text = plainText(el);
+    var alone = isTextOnly(el);
+    var all = document.body ? document.body.getElementsByTagName(alone ? '*' : el.tagName) : [];
+    var same = [];
+    for (var i = 0; i < all.length && i < MAX_ALIKE_SCAN; i++) {
+      var o = all[i];
+      if (o === el || (isTextOnly(o) === alone && !CODE_TAGS.test(o.tagName.toUpperCase()) &&
+          !o.hasAttribute('data-od-bridge-ui') && plainText(o) === text)) same.push(o);
+    }
+    var at = same.indexOf(el);
+    if (at < 0 || same.length < 2) return null;
+    return {
+      n: at + 1,
+      of: same.length,
+      near: nearText(el, same.filter(function (o) { return o !== el; }))
+    };
   }
 
   // A computed colour as `#rrggbb`, its alpha left out, or `transparent`:
@@ -2830,15 +3184,18 @@
     else el.style.removeProperty('transition-property');
   }
 
-  var inspectedAt = null; // the last `od:inspect-result`: { selector, el }
+  var inspectedAt = null; // the last `od:inspect-result`: { key, el }
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
-  function inspectResult(selector, text) {
-    var el = find(selector);
+  // `again`: after a change the host asked for.
+  function inspectResult(selector, key, text, again) {
+    var el = findEdited(selector);
     if (el && text != null && !holdsMatch(el, text)) el = null;
-    inspectedAt = { selector: selector, el: el };
+    // Read once for an element: a style tried comes back here at each key.
+    var near = !el ? null : again && inspectedAt && inspectedAt.el === el ? inspectedAt.alike : alike(el);
+    inspectedAt = { key: key, el: el, alike: near };
     if (!el) {
-      postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, missing: true });
+      postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, element: key, missing: true });
       return;
     }
     var cs = getComputedStyle(el);
@@ -2849,7 +3206,7 @@
       var swatch = /color$/.test(p) && swatchOf(styles[p]);
       if (swatch) colors[p] = swatch;
     });
-    var own = overrides[selector] || {};
+    var own = overrides[key] ? overrides[key].props : {};
     var set = {};
     Object.keys(own).forEach(function (p) {
       set[p] = own[p].value;
@@ -2859,6 +3216,7 @@
       type: 'od:inspect-result',
       key: EDIT_KEY,
       selector: selector,
+      element: key,
       odId: info.odId,
       tag: info.tag,
       text: info.text,
@@ -2866,29 +3224,32 @@
       styles: styles,
       colors: colors,
       overrides: set,
-      textOnly: isTextOnly(el)
+      textOnly: isTextOnly(el),
+      alike: near
     });
   }
 
-  function setOverride(selector, prop, value) {
-    var el = find(selector);
+  function setOverride(selector, key, prop, value) {
+    var el = findEdited(selector);
     if (!el || !PROP_RE.test(String(prop))) return;
     prop = String(prop).toLowerCase();
-    var own = overrides[selector] || (overrides[selector] = Object.create(null));
+    var kept = overrides[key] || (overrides[key] = { props: Object.create(null) });
+    kept.selector = selector;
+    var own = kept.props;
     if (!own[prop]) {
       own[prop] = { was: el.style.getPropertyValue(prop), wasPriority: el.style.getPropertyPriority(prop) };
     }
     own[prop].value = String(value);
-    atOnce(el, function () {
-      el.style.setProperty(prop, own[prop].value);
+    touch(el, 'style', function () {
+      atOnce(el, function () { el.style.setProperty(prop, own[prop].value); });
     });
     redrawOutlines();
   }
 
-  function resetOverride(selector, prop) {
-    var own = overrides[selector];
-    if (!own) return;
-    var el = find(selector);
+  function resetOverride(key, prop, selector) {
+    if (!overrides[key]) return;
+    var own = overrides[key].props;
+    var el = findEdited(selector || overrides[key].selector);
     var putBack = function () {
       Object.keys(own).forEach(function (p) {
         if (prop && p !== prop) return;
@@ -2899,9 +3260,9 @@
         delete own[p];
       });
     };
-    if (el) atOnce(el, putBack);
+    if (el) touch(el, 'style', function () { atOnce(el, putBack); });
     else putBack();
-    if (!Object.keys(own).length) delete overrides[selector];
+    if (!Object.keys(own).length) delete overrides[key];
     redrawOutlines();
   }
 
@@ -2914,18 +3275,19 @@
 
   // Puts unsaved overrides back after a reload, only onto an element that
   // still has the tag (and, unless anchored, the text) it had when the
-  // override was set: a script may have moved the path. The host hears of
-  // the ones left out.
+  // override was set: a script may have moved the path. A text that a script
+  // changes says nothing (`scripted`): the host asked the source. The host
+  // hears of the ones left out.
   function replay(items) {
     var skipped = [];
     items.forEach(function (it) {
       if (!it) return;
       var selector = String(it.selector || '');
-      var el = find(selector);
+      var el = findEdited(selector);
       var same = el && (!it.tag || (el.tagName.toLowerCase() === String(it.tag) &&
-          (anchored(selector) || plainText(el) === String(it.text || ''))));
-      if (same) setOverride(selector, it.prop, it.value);
-      else skipped.push({ selector: selector, prop: String(it.prop || '') });
+          (it.scripted === true || anchored(selector) || plainText(el) === String(it.text || ''))));
+      if (same) setOverride(selector, keyIn(it), it.prop, it.value);
+      else skipped.push({ selector: selector, element: keyIn(it), prop: String(it.prop || '') });
     });
     if (skipped.length) post('od:inspect-replay-skipped', { items: skipped });
   }
@@ -2933,13 +3295,16 @@
   function extractOverrides() {
     var items = [];
     var css = '';
-    Object.keys(overrides).forEach(function (sel) {
-      var own = overrides[sel];
+    Object.keys(overrides).forEach(function (key) {
+      var own = overrides[key].props;
+      var sel = overrides[key].selector;
       var body = Object.keys(own).map(function (p) {
         items.push({ selector: sel, prop: p, value: own[p].value });
         return '  ' + p + ': ' + own[p].value + ';';
       });
-      if (body.length) css += sel + ' {\n' + body.join('\n') + '\n}\n';
+      // As the page has it: the rule is for its CSS.
+      var at = findEdited(sel);
+      if (body.length) css += (at ? selectorFor(at) : sel) + ' {\n' + body.join('\n') + '\n}\n';
     });
     post('od:inspect-overrides', { items: items, css: css });
   }
@@ -2963,9 +3328,10 @@
   // the override is put back only on an element that reads as it says.
   function printsAround(el) {
     var out = [];
-    Object.keys(overrides).forEach(function (sel) {
-      var holder = find(sel);
-      if (holder && holder.contains(el)) out.push({ selector: sel, text: plainText(holder) });
+    Object.keys(overrides).forEach(function (key) {
+      var sel = overrides[key].selector;
+      var holder = findEdited(sel);
+      if (holder && holder.contains(el)) out.push({ selector: sel, element: key, text: plainText(holder) });
     });
     return out;
   }
@@ -2979,9 +3345,12 @@
       key: EDIT_KEY,
       active: !!cur,
       selector: cur ? cur.selector : '',
+      element: cur ? cur.key : '',
+      tag: cur ? cur.el.tagName.toLowerCase() : '',
       before: cur ? cur.before : '',
       text: cur ? cur.el.textContent || '' : '',
-      doc: cur ? cur.doc : null
+      doc: cur ? cur.doc : null,
+      alike: cur ? cur.alike : null
     });
   }
 
@@ -2991,8 +3360,12 @@
     editing = null;
     var el = cur.el;
     if (cur.gone) cur.gone.disconnect();
-    el.removeAttribute('contenteditable');
-    if (cur.select) el.style.setProperty('-webkit-user-select', cur.select.was, cur.select.priority);
+    touch(el, 'contenteditable', function () { el.removeAttribute('contenteditable'); });
+    if (cur.select) {
+      touch(el, 'style', function () {
+        el.style.setProperty('-webkit-user-select', cur.select.was, cur.select.priority);
+      });
+    }
     showOverlay(null);
     var text = el.textContent || '';
     if (text !== cur.before) {
@@ -3000,11 +3373,13 @@
         type: 'od:text-edit',
         key: EDIT_KEY,
         selector: cur.selector,
+        element: cur.key,
         odId: el.getAttribute('data-od-id'),
         tag: el.tagName.toLowerCase(),
         before: cur.before,
         text: text,
         doc: cur.doc,
+        alike: cur.alike,
         printsBefore: cur.prints,
         prints: printsAround(el)
       });
@@ -3020,9 +3395,14 @@
   // then, if that is still the one at the path (a script may have put
   // another before it meanwhile). It ends a text edit just started there,
   // unless the text was changed: that is the user's, and the host keeps it.
-  function markNotInSource(selector) {
-    var el = find(selector);
-    if (!el || !inspectedAt || inspectedAt.selector !== selector || inspectedAt.el !== el) return;
+  // `not` false: the source has its text after all (a counter got to it).
+  function markNotInSource(selector, key, not) {
+    var el = findEdited(selector);
+    if (!el || !inspectedAt || inspectedAt.key !== key || inspectedAt.el !== el) return;
+    if (!not) {
+      notInSource.delete(el);
+      return;
+    }
     notInSource.add(el);
     if (editing && editing.el === el && (el.textContent || '') === editing.before) finishEdit();
   }
@@ -3036,7 +3416,9 @@
     editing = {
       el: el,
       before: el.textContent || '',
-      selector: selectorFor(el),
+      selector: editSelector(el),
+      key: editKey(el),
+      alike: alike(el),
       doc: editDoc,
       prints: printsAround(el),
       select: null,
@@ -3048,9 +3430,9 @@
         was: el.style.getPropertyValue('-webkit-user-select'),
         priority: el.style.getPropertyPriority('-webkit-user-select')
       };
-      el.style.setProperty('-webkit-user-select', 'text', 'important');
+      touch(el, 'style', function () { el.style.setProperty('-webkit-user-select', 'text', 'important'); });
     }
-    el.setAttribute('contenteditable', 'plaintext-only');
+    touch(el, 'contenteditable', function () { el.setAttribute('contenteditable', 'plaintext-only'); });
     // Taken out by a script of the page: no focusout comes.
     if (typeof MutationObserver === 'function') {
       editing.gone = new MutationObserver(function () {
@@ -3195,7 +3577,7 @@
   // Text the host is writing from its panel, shown at once: the overrides
   // around it are told the text they hold from now on.
   function setText(selector, text) {
-    var el = find(selector);
+    var el = findEdited(selector);
     // Also one emptied before: it gets its text back.
     if (!el || el.children.length) return;
     el.textContent = String(text);
@@ -3290,7 +3672,7 @@
 
   function setInline(el, prop, value) {
     paletteUndo.push({ el: el, prop: prop, was: el.style.getPropertyValue(prop), pri: el.style.getPropertyPriority(prop) });
-    el.style.setProperty(prop, value, 'important');
+    touch(el, 'style', function () { el.style.setProperty(prop, value, 'important'); });
   }
 
   function rootTokens() {
@@ -3317,8 +3699,10 @@
   function applyPalette(id) {
     for (var i = paletteUndo.length - 1; i >= 0; i--) {
       var u = paletteUndo[i];
-      if (u.was) u.el.style.setProperty(u.prop, u.was, u.pri);
-      else u.el.style.removeProperty(u.prop);
+      touch(u.el, 'style', function () {
+        if (u.was) u.el.style.setProperty(u.prop, u.was, u.pri);
+        else u.el.style.removeProperty(u.prop);
+      });
     }
     paletteUndo = [];
     var palette = PALETTES[id];
@@ -3486,20 +3870,20 @@
         queueSize();
         break;
       case 'od:inspect':
-        inspectResult(String(data.selector || ''), typeof data.text === 'string' ? data.text : null);
+        inspectResult(String(data.selector || ''), keyIn(data), typeof data.text === 'string' ? data.text : null);
         break;
       case 'od:inspect-set':
-        setOverride(String(data.selector || ''), data.prop, data.value);
-        inspectResult(String(data.selector || ''));
+        setOverride(String(data.selector || ''), keyIn(data), data.prop, data.value);
+        inspectResult(String(data.selector || ''), keyIn(data), null, true);
         break;
       case 'od:inspect-reset':
         if (data.selector == null) {
-          Object.keys(overrides).forEach(function (sel) {
-            resetOverride(sel, null);
+          Object.keys(overrides).forEach(function (key) {
+            resetOverride(key, null);
           });
         } else {
-          resetOverride(String(data.selector), data.prop ? String(data.prop) : null);
-          inspectResult(String(data.selector));
+          resetOverride(keyIn(data), data.prop ? String(data.prop) : null, String(data.selector));
+          inspectResult(String(data.selector), keyIn(data), null, true);
         }
         break;
       case 'od:inspect-replay':
@@ -3512,10 +3896,10 @@
         setEditMode(data.enabled, data.doc);
         break;
       case 'od:text-start':
-        if (!startEdit(find(String(data.selector || '')))) post('od:text-refused', {});
+        if (!startEdit(findEdited(String(data.selector || '')))) post('od:text-refused', {});
         break;
       case 'od:not-in-source':
-        markNotInSource(String(data.selector || ''));
+        markNotInSource(String(data.selector || ''), keyIn(data), data.not !== false);
         break;
       case 'od:text-set':
         setText(String(data.selector || ''), data.text);

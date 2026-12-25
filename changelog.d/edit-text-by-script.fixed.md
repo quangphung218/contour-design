@@ -1,0 +1,1 @@
+- Say at the first click that a script changes a text, offer to ask the AI, and keep its style editable (#705).

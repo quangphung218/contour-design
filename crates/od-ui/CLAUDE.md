@@ -119,12 +119,38 @@ those tests' doc comments.
     given back scrolls it only for the keyboard; Undo, Redo and Delete are beside the tab that scrolls
     (in a low window the panel scrolls down to them): else a press on one or
     on Apply misses it.
-    An element the source does not have (`ErrorCode::ElementNotInSource`, #692) is not typed in: the panel tells the
-    bridge (`od:not-in-source`) once the first click was answered. Text typed before that is kept, with no Try again.
+    An element the source does not have (`ErrorCode::ElementNotInSource`, #692), or whose text a script changes
+    (`text_by_script`, #705), is not typed in: the panel tells the bridge (`od:not-in-source`) once the first click was
+    answered. Text typed before that is kept, with no Try again. A text the user typed that is not in the source yet, or
+    whose write failed, is not one a script changed: ask by
+    `Tools::source_print`, again after the writes. Where a script does change the text, the style and attributes are
+    still edited, but not the HTML, and the element is not deleted (`Manual::whole`). Its own source, not its text,
+    says which one it is (`Override::scripted`).
     - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "steady", "refocused", "nostep", "uploadfocus",
-      "leftplace", "small", "made"), `tests/typing_reads.rs` (scan),
+      "leftplace", "small", "made", "counted", "retyped"), `tests/typing_reads.rs` (scan),
       `../od-ui-studio/src/preview_tools.rs::the_last_texts_of_a_page_that_went_are_written_once`,
       `::a_load_stays_edited_once_the_mode_is_off`
+19. Edit mode writes to the element pressed, or to none (#704). The bridge names an element of the source by its place in
+    the source. The daemon marks that place on it (`../od-preview/src/source_marks.rs`). A place counted in the page is
+    another one where a script moved elements, or where the browser ends a tag the source leaves open;
+    `:not([data-od-made])` and `:not([data-od-remade])` end the name of one that a script made. A remade one is the
+    source's only with the same start tag, in it too, and the same text, and with no other like it (`remadeOf` in the
+    bridge, `source_patch::has_double`): an image has no text to tell it by, so add no case that asks for less. A
+    bridge change of an attribute goes through `touch`, or the element is taken for another one. Pass a name on as it
+    is. A redraw changes the selector of an element, not its key: state kept for an element holds an `ElementName`
+    (`../od-ui-model/src/element_name.rs`), equal by the key alone, and its selector only goes out (`to_send`). No two elements of the source share a key.
+    A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
+    name: the bridge reads names by its mode.
+    - `../od-preview/src/source_patch.rs::an_element_a_script_made_is_never_written`,
+      `::an_element_whose_text_a_script_changes_takes_a_style`,
+      `../od-ui-studio/src/preview_tools.rs::a_style_on_a_text_a_script_changes_goes_by_the_source`,
+      `../od-preview/src/source_marks.rs::any_page_gives_each_element_its_own_path`,
+      `::every_tag_keeps_the_name_it_has_in_the_page`,
+      `../od-ui-model/src/element_name.rs::two_names_are_of_one_element_by_the_key_alone`,
+      `../od-ui-studio/src/preview_tools.rs::a_style_tried_after_a_script_drew_the_element_again_wins`,
+      `../od-ui-studio/src/manual_edit.rs::an_element_drawn_again_keeps_the_change_typed_for_it`;
+      e2e `e2e/edit.e2e.mjs` ("scripts", "replaced", "redrawn", "tags", "unclosed", "unmarked", "counted", "rebuiltlate",
+      "doubled", "reentered", "which")
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.

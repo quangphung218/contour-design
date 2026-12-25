@@ -7,6 +7,7 @@ pub mod brand_step;
 pub mod byok;
 pub mod chat;
 pub mod comment_board;
+pub mod element_name;
 pub mod events;
 pub mod file_tree;
 pub mod fuzzy;
