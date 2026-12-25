@@ -225,7 +225,7 @@ those tests' doc comments.
     strip alone.
     The marks of a ruler stay while the element is picked (`Manual::sizes`): a press lands on the one seen.
     - `../od-ui-model/src/ruler.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("rest", "during", "fights", "slow", "rulers",
-      "clicks", "spaces", "previewflight")
+      "clicks", "spaces", "previewflight"), `e2e/bridge.e2e.mjs` (`runPreview`)
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.

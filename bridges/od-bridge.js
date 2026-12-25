@@ -4225,7 +4225,6 @@
     var inside = typingIn(e.target);
     switch (e.type) {
       case 'mousedown':
-        clearPreview();
         pressedInText = inside;
         if (inside) return;
         finishEdit();

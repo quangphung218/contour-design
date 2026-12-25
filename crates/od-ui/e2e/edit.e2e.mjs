@@ -843,6 +843,10 @@ html,body{height:100%;margin:0}body{font:18px system-ui;background:#0b0f19;color
     await s.show(page('body{background:#fff;color:#000}#veil{position:absolute;inset:0;pointer-events:none;background:#eee}#deep,#far p{position:relative}#deep{color:#ddd}', '<i id="veil"></i>').replace('Night', 'Night three'));
     await look('#deep', 'h2', '#dddddd');
     assert.equal(await hard.count(), 0, 'a layer that no press lands on');
+    // Over a dark box that is half seen through: not known, so nothing said.
+    await s.show(page('body{background:#fff;color:#000}#veil{position:absolute;inset:0;background:#000;opacity:.5}#deep,#far p{position:relative}#deep{color:#222}').replace('<h2 id="deep">', '<i id="veil"></i><h2 id="deep">').replace('Night', 'Night three b'));
+    await look('#deep', 'h2', '#222222');
+    assert.equal(await hard.count(), 0, 'a box half seen through');
     // Dark text, hardly to be seen: said, though its colour is black.
     await s.show(page('body{background:#fff;color:#000}#deep{opacity:.3}').replace('Night', 'Night four'));
     await look('#deep', 'h2', '#000000');
@@ -5279,6 +5283,7 @@ async function duringOne(s, by) {
       await s.swatch('color', 'sea').hover();
     } else {
       // From the one before it, as the arrows go.
+      await s.swatch('color', 'sea').waitFor();
       const names = await s.colors('color');
       await s.swatch('color', names[names.indexOf('sea') - 1]).focus();
       await s.page.keyboard.press('ArrowRight');
