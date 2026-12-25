@@ -698,6 +698,8 @@ const CASES = {
     await s.pick('#title', 'h1');
     await until(async () => (await s.checked('color')) === '#101820' || s.colors('color'), 'the colour in use, before the file');
     await until(async () => read > 0, 'the file asked for');
+    // It would move away from under a press when the others come.
+    assert.equal(await s.id('manual-more-color').isVisible(), false, '"+" before the colours');
     // The other section has another value for --sea.
     await s.pick('#part', 'h2');
     release();
@@ -850,6 +852,38 @@ const CASES = {
 
   /** The page is read once for a pick, not for each style tried, and no more
    * than 2,000 of its elements. */
+  /** A swatch stays where it was first drawn: the app draws the row once it
+   * knows how many have room. Else a press on one lands on its neighbour. */
+  async swatchplace(s) {
+    await s.show(LANDING.replace('</style>', '#part{color:rgb(1 2 3 / .5)}#hard{color:#eee;background:#fff}</style>')
+      .replace('</section>\n</body>', '<p id="hard">Pale words</p></section>\n</body>'));
+    await s.edit();
+    // The width of the row is told late, as on a busy machine.
+    await s.page.evaluate(() => {
+      const Own = window.ResizeObserver;
+      const held = [];
+      window.__told = 0;
+      window.addEventListener('message', (e) => { if (e.data?.type === 'od:page-colors') window.__told += 1; });
+      window.ResizeObserver = class extends Own {
+        constructor(tell) { super((...sizes) => (held.open ? tell(...sizes) : held.push(() => tell(...sizes)))); }
+      };
+      window.__measure = () => { held.open = true; held.splice(0).forEach((tell) => tell()); };
+    });
+    await s.pick('#hard', 'p');
+    await until(() => s.page.evaluate(() => window.__told > 0), 'the colours of the page');
+    const place = s.swatch('color', 'ink').boundingBox();
+    const frames = () => s.page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); }));
+    await frames();
+    await s.page.evaluate(() => window.__measure());
+    const at = await place;
+    await frames();
+    const row = await s.colors('color');
+    assert.ok(row.length < 7 && !row.includes('#01020380'), `room for all seven, so nothing could move: ${row}`);
+    await s.page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    await until(async () => (await s.checked('color')) === 'ink' || s.checked('color'), 'the swatch pressed');
+    await s.id('manual-hard-to-read').waitFor({ state: 'detached' });
+    assert.equal(await s.css('#hard', 'color'), 'rgb(16, 24, 32)');
+  },
   async colourread(s) {
     const many = Array.from({ length: 2600 }, (_, i) => `<i style="color:${i < 1500 ? '#00aa00' : i === 2500 ? '#ff00aa' : '#0000aa'}">a</i>`).join('');
     await s.page.evaluate(() => {
@@ -896,6 +930,8 @@ const CASES = {
     const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
     await s.frame.locator('.card:nth-of-type(1) h3').click();
     await read;
+    // #changed has that line too: wait until the strip has left it.
+    await s.id('manual-element').waitFor({ state: 'detached' });
     await s.id('manual-not-in-source').waitFor();
     assert.equal(await s.page.locator('.strip-swatch, .strip-before').count(), 0);
     assert.equal(s.file(), MADE);

@@ -3486,8 +3486,9 @@
   function tellColors() {
     var ask = colorsFor;
     colorsFor = null;
-    var el = ask && findEdited(ask.selector);
-    if (!el) return;
+    if (!ask) return;
+    // Gone since: still answered, as the host waits for it with its "+".
+    var el = findEdited(ask.selector);
     var known = Object.create(null);
     var paint = function (value) {
       if (!(value in known)) known[value] = paintOf(value);
@@ -3498,7 +3499,7 @@
       key: EDIT_KEY,
       selector: ask.selector,
       element: ask.key,
-      vars: colorVars(el, paint),
+      vars: el ? colorVars(el, paint) : [],
       colors: paintedColors(paint)
     });
   }

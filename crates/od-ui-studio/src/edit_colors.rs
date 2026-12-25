@@ -208,6 +208,9 @@ pub(super) fn color_field(
     });
     let wrap = NodeRef::<Div>::new();
     let size = super::studio::observe_size(wrap);
+    // Drawn before its width is known, the row would be drawn again with
+    // fewer swatches, and a press on one would land on the next.
+    let measured = Memo::new(move |_| size.get().0 > 0.0);
     let places = Memo::new(move |_| page_colors::places(size.get().0));
     let row = Memo::new(move |_| {
         let room =
@@ -273,7 +276,13 @@ pub(super) fn color_field(
             )
         })
     };
-    let shown = Memo::new(move |_| row.with(|r| r.shown.clone()));
+    let shown = Memo::new(move |_| {
+        if measured.get() {
+            row.with(|r| r.shown.clone())
+        } else {
+            Vec::new()
+        }
+    });
     let swatches = move || {
         let list = shown.get();
         list.into_iter()
@@ -294,6 +303,8 @@ pub(super) fn color_field(
             .collect_view()
     };
 
+    // The swatches that come would push "+" away from under a press.
+    let waiting = move || !measured.get() || m.colors.with(Option::is_none);
     let open = RwSignal::new(false);
     let menu = NodeRef::<Div>::new();
     close_and_keep(open, wrap);
@@ -338,7 +349,7 @@ pub(super) fn color_field(
                 {present}
                 {swatches}
             </div>
-            <button class="strip-swatch strip-more" aria-label=t(T::EditMoreColours) data-tip=t(T::EditMoreColours) aria-haspopup="dialog"
+            <button class="strip-swatch strip-more" class:waiting=waiting aria-label=t(T::EditMoreColours) data-tip=t(T::EditMoreColours) aria-haspopup="dialog"
                 aria-expanded=move || open.get().to_string() data-testid=format!("manual-more-{prop}")
                 on:click=move |ev| {
                     // WebKit gives a button no focus at a press: Esc would

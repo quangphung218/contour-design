@@ -172,6 +172,7 @@ those tests' doc comments.
 20. The swatches of the strip (#696) are the colours of the page, read once for each pick and each load
     (`od:page-colors`), never for a style tried. The answer names its element: a variable has another value elsewhere.
     The order stays while the element is picked (`page_colors::kept_order`), and the colour it had is always shown.
+    Draw nothing to press at a place that it leaves: the swatches wait for the width of the row, "+" for the colours.
     `CSS.supports('color', 'var(--x)')` is always true: a variable is a colour only if its value there is one.
     `background-color` and `background-image` are one change (`strip::BACKGROUND`): a colour sets the image to `none`,
     and both go back, are left out or are forced together. The bridge keeps an inline `background` whole, as a
@@ -179,7 +180,7 @@ those tests' doc comments.
     "before" shows what the page of now has (`Inspected::before`), not what it had when the style was tried. An
     attribute has it from `DraftBook::clean`. The app draws a gradient of the page, but loads no picture of it.
     - `../od-ui-model/src/page_colors.rs` (its tests), `../od-ui-model/src/strip.rs::a_style_the_page_does_not_follow_is_no_change`;
-      e2e `e2e/edit.e2e.mjs` ("colours", "morecolours", "gradient", "colourfile", "colourread", "designcolours",
+      e2e `e2e/edit.e2e.mjs` ("colours", "morecolours", "gradient", "colourfile", "colourread", "swatchplace", "designcolours",
       "before", "madebefore")
 
 ## Traps

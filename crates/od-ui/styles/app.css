@@ -2231,6 +2231,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
    the whole target; its colour is drawn a little smaller, ring around it. */
 .strip-colors { position: relative; display: flex; align-items: center; min-width: 0; width: 100%; }
 .strip-swatches { display: flex; min-width: 0; }
+.strip-more.waiting { visibility: hidden; }
 .strip-swatch { flex: 0 1 28px; box-sizing: border-box; display: grid; place-items: center; min-width: 20px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
 .strip-swatch:hover { background: var(--color-fill); }
 .strip-swatch:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -1px; }
