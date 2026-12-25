@@ -3066,6 +3066,9 @@
     'letter-spacing', 'text-align', 'padding', 'margin', 'border', 'border-radius',
     'width', 'height', 'opacity', 'padding-top', 'padding-bottom', 'direction'
   ];
+  // The background's colour and its gradient or picture: a colour set by hand
+  // takes the place of both.
+  var BACKGROUND = ['background-color', 'background-image'];
   // The sides a shorthand sets.
   var SIDES = {
     padding: ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'],
@@ -3074,8 +3077,10 @@
       'border-bottom-left-radius']
   };
   var PROP_RE = /^-{0,2}[a-zA-Z][a-zA-Z0-9-]{0,63}$/;
-  // key -> { selector, props: { prop -> { value, was, kept } } }, the props in
-  // the order they were set. `was`: [[prop, value, priority]] of each side.
+  // key -> { selector, props: { prop -> { value, was, from, kept } }, background },
+  // the props in the order they were set. `was`: [[prop, value, priority]] of
+  // each side; `from`: the computed value before; `background`: the inline
+  // background before (`inlineBackground`), while a part of it is set.
   var overrides = Object.create(null);
 
   function find(selector) {
@@ -3172,41 +3177,55 @@
     };
   }
 
-  // A computed colour as `#rrggbb`, its alpha left out, or `transparent`:
-  // what the swatches of the panel show (#709). Computed values keep their
-  // own notation (`oklch(…)`, `color(…)`), so a canvas paints the others.
-  var swatchPen;
-  function swatchOf(value) {
-    var hex = function (list) {
-      return '#' + [0, 1, 2].map(function (i) {
-        return ('0' + Math.round(Math.max(0, Math.min(255, +list[i]))).toString(16)).slice(-2);
-      }).join('');
-    };
+  // A computed colour as [red, green, blue, alpha], each 0 to 255; null when
+  // it is none. Computed values keep their own notation (`oklch(…)`,
+  // `color(…)`), so a canvas paints the others.
+  var colorPen;
+  function rgbaOf(value) {
     var rgb = /^rgba?\(([^)]*)\)$/.exec(value);
     if (rgb) {
       var parts = rgb[1].split(/[\s,\/]+/).filter(Boolean);
-      return parts.length > 3 && parseFloat(parts[3]) === 0 ? 'transparent' : hex(parts);
+      var alpha = parts.length > 3 ? parseFloat(parts[3]) * 255 : 255;
+      return [parts[0], parts[1], parts[2], alpha].map(function (n) {
+        return Math.round(Math.max(0, Math.min(255, +n)));
+      });
     }
     try {
-      if (!swatchPen) {
+      if (!colorPen) {
         var canvas = document.createElement('canvas');
         canvas.width = canvas.height = 1;
-        swatchPen = canvas.getContext('2d', { willReadFrequently: true });
+        colorPen = canvas.getContext('2d', { willReadFrequently: true });
       }
       // A value the canvas does not know leaves the one before: ask twice.
-      swatchPen.fillStyle = '#000';
-      swatchPen.fillStyle = value;
-      var known = swatchPen.fillStyle;
-      swatchPen.fillStyle = '#fff';
-      swatchPen.fillStyle = value;
-      if (swatchPen.fillStyle !== known) return null;
-      swatchPen.clearRect(0, 0, 1, 1);
-      swatchPen.fillRect(0, 0, 1, 1);
-      var px = swatchPen.getImageData(0, 0, 1, 1).data;
-      return px[3] === 0 ? 'transparent' : hex(px);
+      colorPen.fillStyle = '#000';
+      colorPen.fillStyle = value;
+      var known = colorPen.fillStyle;
+      colorPen.fillStyle = '#fff';
+      colorPen.fillStyle = value;
+      if (colorPen.fillStyle !== known) return null;
+      colorPen.clearRect(0, 0, 1, 1);
+      colorPen.fillRect(0, 0, 1, 1);
+      return [].slice.call(colorPen.getImageData(0, 0, 1, 1).data);
     } catch (_) {
       return null;
     }
+  }
+
+  function hexOf(list) {
+    return '#' + list.map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('');
+  }
+
+  // A computed colour as `#rrggbb`, its alpha left out, or `transparent`:
+  // what the swatches of the panel show (#709).
+  function swatchOf(value) {
+    var c = rgbaOf(value);
+    return c && (c[3] === 0 ? 'transparent' : hexOf(c.slice(0, 3)));
+  }
+
+  // The same with its alpha, `#rrggbbaa`, when it has one.
+  function paintOf(value) {
+    var c = rgbaOf(value);
+    return c && (c[3] === 0 ? 'transparent' : hexOf(c[3] === 255 ? c.slice(0, 3) : c));
   }
 
   // Runs `change` on the style of `el` with no transition, so that what is
@@ -3239,15 +3258,21 @@
     var cs = getComputedStyle(el);
     var styles = {};
     var colors = {};
+    var exact = {};
     INSPECT_PROPS.forEach(function (p) {
       styles[p] = cs.getPropertyValue(p);
       var swatch = /color$/.test(p) && swatchOf(styles[p]);
-      if (swatch) colors[p] = swatch;
+      if (swatch) {
+        colors[p] = swatch;
+        exact[p] = paintOf(styles[p]);
+      }
     });
     var own = overrides[key] ? overrides[key].props : {};
     var set = {};
+    var before = {};
     Object.keys(own).forEach(function (p) {
       set[p] = own[p].value;
+      before[p] = (/color$/.test(p) && paintOf(own[p].from)) || own[p].from.slice(0, MAX_IMAGE_CHARS);
     });
     var info = describe(el);
     postKeyed({
@@ -3261,13 +3286,100 @@
       rect: info.rect,
       styles: styles,
       colors: colors,
+      exact: exact,
+      image: cs.backgroundImage === 'none' ? null : cs.backgroundImage.slice(0, MAX_IMAGE_CHARS),
+      contrast: hasOwnText(el) ? contrastOf(el, cs) : worstInside(el),
       overrides: set,
+      before: before,
       textOnly: isTextOnly(el),
       kept: Object.keys(own).filter(function (p) { return own[p].kept; }),
       mobile: smallScreenProps(el),
       facts: factsOf(el),
       alike: near
     });
+  }
+
+  // Longest gradient told to the host, which draws it: a longer one is cut,
+  // and so is no gradient any more. A picture is only told of.
+  var MAX_IMAGE_CHARS = 2000;
+
+  function hasOwnText(el) {
+    return [].some.call(el.childNodes, function (n) { return n.nodeType === 3 && !!n.nodeValue.trim(); });
+  }
+
+  // `top` seen over `under`, which lets nothing through.
+  function over(top, under) {
+    var a = top[3] / 255;
+    return [0, 1, 2].map(function (i) { return top[i] * a + under[i] * (1 - a); }).concat(255);
+  }
+
+  // The colour behind the text of `el`; null when a picture or a gradient is
+  // there, or it is not known.
+  function behind(el) {
+    var r = el.getBoundingClientRect();
+    var stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    var at = stack.indexOf(el);
+    var under = at === -1 ? [] : stack.slice(at);
+    if (at === -1) for (var n = el; n; n = n.parentElement) under.push(n);
+    var seen = [];
+    for (var i = 0; i < under.length; i++) {
+      if (/^(IMG|PICTURE|VIDEO|CANVAS|IFRAME|SVG|OBJECT|EMBED)$/i.test(under[i].tagName) || under[i].ownerSVGElement) return null;
+      var cs = getComputedStyle(under[i]);
+      if (cs.backgroundImage !== 'none') return null;
+      var c = rgbaOf(cs.backgroundColor);
+      if (!c) return null;
+      if (c[3]) seen.push(c);
+      if (c[3] === 255) break;
+    }
+    var base = seen.length && seen[seen.length - 1][3] === 255 ? seen.pop() : null;
+    // The window's own: white, but for a page that says it can be dark.
+    if (!base && /dark/.test(getComputedStyle(document.documentElement).colorScheme || '')) return null;
+    return seen.reverse().reduce(function (all, c) { return over(c, all); }, base || [255, 255, 255, 255]);
+  }
+
+  // How well the text right in `el` is told from what is behind it: the
+  // contrast of WCAG, and the least that its size needs. Null when that is
+  // not known.
+  function contrastOf(el, cs) {
+    if (!hasOwnText(el) || /text/.test(cs.backgroundClip || cs.webkitBackgroundClip || '')) return null;
+    var text = rgbaOf(cs.color);
+    var under = text && behind(el);
+    if (!under) return null;
+    var light = function (c) {
+      var part = [0, 1, 2].map(function (i) {
+        var v = c[i] / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2];
+    };
+    var both = [light(over(text, under)), light(under)].sort(function (a, b) { return b - a; });
+    var size = parseFloat(cs.fontSize);
+    var large = size >= 24 || (size >= 18.66 && parseInt(cs.fontWeight, 10) >= 700);
+    return { ratio: Math.round((both[0] + 0.05) / (both[1] + 0.05) * 100) / 100, needs: large ? 3 : 4.5 };
+  }
+
+  // Of the texts in `el` that are seen on its own background, the one hardest
+  // to read: a colour picked for a section is behind them.
+  var MAX_TEXTS_INSIDE = 60;
+  function worstInside(el) {
+    var worst = null;
+    var all = el.ownerSVGElement ? [] : el.getElementsByTagName('*');
+    for (var i = 0, texts = 0; i < all.length && i < MAX_COLOR_ELEMENTS && texts < MAX_TEXTS_INSIDE; i++) {
+      var one = all[i];
+      if (CODE_TAGS.test(one.tagName.toUpperCase()) || !hasOwnText(one) || !one.getClientRects().length) continue;
+      var on = one;
+      while (on && on !== el) {
+        var cs = getComputedStyle(on);
+        var c = rgbaOf(cs.backgroundColor);
+        if (cs.backgroundImage !== 'none' || !c || c[3] === 255) break;
+        on = on.parentElement;
+      }
+      if (on !== el) continue;
+      texts++;
+      var its = contrastOf(one, getComputedStyle(one));
+      if (its && (!worst || its.ratio / its.needs < worst.ratio / worst.needs)) worst = its;
+    }
+    return worst;
   }
 
   // What tells the kind of `el`, for the controls the host shows, that its
@@ -3286,7 +3398,7 @@
       card: /(^|[\s_-])card([\s_-]|$)/i.test(el.getAttribute('class') || '') ||
         like(el.previousElementSibling) || like(el.nextElementSibling),
       ownBox: ownBox,
-      ownText: [].some.call(el.childNodes, function (n) { return n.nodeType === 3 && !!n.nodeValue.trim(); }),
+      ownText: hasOwnText(el),
       paints: el.localName === 'svg' && usesTextColor(el)
     };
   }
@@ -3319,6 +3431,7 @@
   // same file is loaded once more in a way that does, for no screen, and the
   // element picked is told of again then.
   var fileRules = Object.create(null); // address: its rules, null until read
+  var filesRead = 0; // how many are on their way
   function rulesOf(sheet) {
     try {
       return sheet.cssRules;
@@ -3326,6 +3439,7 @@
     var at = String(sheet.href || '');
     if (!at || at in fileRules) return fileRules[at];
     fileRules[at] = null;
+    filesRead++;
     var link = document.createElementNS('http://www.w3.org/1999/xhtml', 'link');
     link.rel = 'stylesheet';
     link.crossOrigin = 'anonymous';
@@ -3335,13 +3449,138 @@
         fileRules[at] = link.sheet.cssRules;
       } catch (_) {}
       link.remove();
+      filesRead--;
       if (fileRules[at] && inspectedAt && inspectedAt.el && inspectedAt.el.isConnected) {
         inspectResult(inspectedAt.selector, inspectedAt.key, null, true);
       }
+      if (!filesRead) tellColors();
     };
     link.href = at;
     document.head.appendChild(link);
     return null;
+  }
+
+  // ---------------------------------------------------------------------
+  // The colours of the page, for the swatches of the strip (#696): its colour
+  // variables, as they are at the element picked, and the colours painted,
+  // each with how often. The host asks once for an element picked and once for
+  // a page loaded; it puts them in order.
+  // ---------------------------------------------------------------------
+  var MAX_COLOR_ELEMENTS = 2000;
+  var MAX_COLORS = 300;
+  var MAX_COLOR_VARS = 300;
+  var COLOR_FILE_WAIT_MS = 1000;
+  var colorsFor = null; // what the host asked and was not told yet: { selector, key }
+
+  function askColors(selector, key) {
+    var ask = colorsFor = { selector: selector, key: key };
+    // Not in the press itself: a second click comes, and is a double one.
+    later(function () {
+      // The variables may be in a style sheet in a file, on its way.
+      eachRule(function () {});
+      if (!filesRead) tellColors();
+      else later(function () { if (colorsFor === ask) tellColors(); }, COLOR_FILE_WAIT_MS);
+    });
+  }
+
+  function tellColors() {
+    var ask = colorsFor;
+    colorsFor = null;
+    var el = ask && findEdited(ask.selector);
+    if (!el) return;
+    var known = Object.create(null);
+    var paint = function (value) {
+      if (!(value in known)) known[value] = paintOf(value);
+      return known[value];
+    };
+    postKeyed({
+      type: 'od:page-colors',
+      key: EDIT_KEY,
+      selector: ask.selector,
+      element: ask.key,
+      vars: colorVars(el, paint),
+      colors: paintedColors(paint)
+    });
+  }
+
+  // The page's custom properties that are a colour, as `el` has them.
+  function colorVars(el, paint) {
+    var names = Object.create(null);
+    var see = function (style) {
+      for (var i = 0; i < style.length; i++) {
+        var name = style[i];
+        // Tailwind's own workings are no colours of the page.
+        if (/^--[A-Za-z0-9_-]{1,62}$/.test(name) && !/^--tw-/.test(name) && !(name in names)) names[name] = 0;
+      }
+    };
+    var used = [];
+    eachRule(function (rule) {
+      see(rule.style);
+      var css = rule.style.cssText;
+      if (css.indexOf('var(') !== -1) used.push(css);
+    });
+    [document.documentElement, document.body].forEach(function (root) { if (root) see(root.style); });
+    used.forEach(function (css) {
+      (css.match(/var\(\s*--[A-Za-z0-9_-]+/g) || []).forEach(function (use) {
+        var name = use.slice(use.indexOf('--'));
+        if (name in names) names[name]++;
+      });
+    });
+    var cs = getComputedStyle(el);
+    var out = [];
+    Object.keys(names).some(function (name) {
+      var value = cs.getPropertyValue(name).trim();
+      if (!value || value.length > 200 || /^(inherit|initial|unset|revert|revert-layer)$|currentcolor/i.test(value) ||
+          !CSS.supports('color', value)) return false;
+      var color = paint(value) || paint(computedColor(value) || '');
+      if (color && color !== 'transparent') out.push({ name: name, value: color, refs: names[name] });
+      return out.length === MAX_COLOR_VARS;
+    });
+    return out;
+  }
+
+  // The colours of texts, backgrounds, borders and drawings: `open`, how often
+  // on the open slide of a deck, and `other`.
+  function paintedColors(paint) {
+    var list = deckAnnounced ? slides() : [];
+    var slide = list[Math.max(0, activeIndex(list))] || null;
+    var found = Object.create(null);
+    var left = MAX_COLOR_ELEMENTS;
+    var count = function (el, where) {
+      if (CODE_TAGS.test(el.tagName.toUpperCase()) || el.hasAttribute('data-od-bridge-ui')) return;
+      left--;
+      var cs = getComputedStyle(el);
+      var add = function (value) {
+        if (value === 'rgba(0, 0, 0, 0)' || value === 'none') return;
+        var color = paint(value);
+        if (!color || color === 'transparent') return;
+        if (!found[color]) found[color] = { value: color, open: 0, other: 0 };
+        found[color][where]++;
+      };
+      if (el.ownerSVGElement) {
+        if (/^(path|rect|circle|ellipse|line|polyline|polygon|text|use)$/.test(el.localName)) {
+          add(cs.fill);
+          add(cs.stroke);
+        }
+        return;
+      }
+      if (hasOwnText(el)) add(cs.color);
+      add(cs.backgroundColor);
+      ['Top', 'Bottom'].forEach(function (side) {
+        if (parseFloat(cs['border' + side + 'Width']) > 0 && cs['border' + side + 'Style'] !== 'none') add(cs['border' + side + 'Color']);
+      });
+    };
+    var each = function (root, where, not) {
+      count(root, where);
+      var all = root.getElementsByTagName('*');
+      for (var i = 0; i < all.length && left > 0; i++) if (!not || !not.contains(all[i])) count(all[i], where);
+    };
+    if (slide) each(slide, 'open', null);
+    count(document.documentElement, 'other');
+    if (document.body && left > 0) each(document.body, 'other', slide);
+    return Object.keys(found).map(function (color) { return found[color]; }).sort(function (a, b) {
+      return b.open - a.open || b.other - a.other;
+    }).slice(0, MAX_COLORS);
   }
 
   function matches(el, rule) {
@@ -3414,11 +3653,15 @@
     var el = findEdited(selector);
     if (!el || !PROP_RE.test(String(prop))) return;
     prop = String(prop).toLowerCase();
-    var kept = overrides[key] || (overrides[key] = { props: Object.create(null) });
+    var kept = overrides[key] || (overrides[key] = { props: Object.create(null), background: null });
     kept.selector = selector;
     var own = kept.props;
+    var from = own[prop] ? own[prop].from : valueBefore(el, prop, own);
     var was = own[prop] && own[prop].was;
-    if (!was) {
+    if (!was && BACKGROUND.indexOf(prop) !== -1) {
+      was = [];
+      if (!kept.background) kept.background = inlineBackground(el);
+    } else if (!was) {
       var inline = function (p) { return [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]; };
       var sides = SIDES[prop] || [];
       var apart = sides.some(function (p) { return own[p]; }) || (sides.length && !inline(prop)[1]);
@@ -3427,17 +3670,51 @@
     }
     // Last, as it is set now.
     delete own[prop];
-    own[prop] = { was: was, value: String(value), kept: false };
+    own[prop] = { was: was, from: from, value: String(value), kept: false };
     (SIDES[prop] || []).forEach(function (p) { delete own[p]; });
     touch(el, 'style', function () { applyOverride(el, prop, own[prop]); });
     redrawOutlines();
   }
 
+  // The computed value of `prop` with none of `own`, the styles set by hand:
+  // all sides may be set over single ones.
+  function valueBefore(el, prop, own) {
+    var cs = getComputedStyle(el);
+    var sides = SIDES[prop];
+    if (!sides) return cs.getPropertyValue(prop);
+    return sides.map(function (p) { return own[p] ? own[p].from : cs.getPropertyValue(p); }).join(' ');
+  }
+
+  // The inline background of `el`. A shorthand with a `var()` in it says
+  // nothing of its parts, so it is kept whole; else its two parts.
+  function inlineBackground(el) {
+    var all = el.style.getPropertyValue('background');
+    return (all ? ['background'] : BACKGROUND).map(function (p) {
+      return [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)];
+    });
+  }
+
   function resetOverride(key, prop, selector) {
     if (!overrides[key]) return;
-    var own = overrides[key].props;
-    var el = findEdited(selector || overrides[key].selector);
+    var kept = overrides[key];
+    var own = kept.props;
+    var el = findEdited(selector || kept.selector);
     var putBack = function () {
+      var background = kept.background;
+      if (background && BACKGROUND.some(function (p) { return own[p] && (!prop || p === prop); })) {
+        BACKGROUND.forEach(function (p) {
+          if (!prop || p === prop) delete own[p];
+          if (el) el.style.removeProperty(p);
+        });
+        background.forEach(function (w) { if (el && w[1]) el.style.setProperty(w[0], w[1], w[2]); });
+        // The part that stays set goes over it again.
+        var stays = BACKGROUND.filter(function (p) { return own[p]; });
+        if (!stays.length) kept.background = null;
+        stays.forEach(function (p) {
+          var set = withPriority(own[p].value);
+          if (el) el.style.setProperty(p, set[0], set[1]);
+        });
+      }
       // The last one first: a side set after all sides goes back to those.
       Object.keys(own).reverse().forEach(function (p) {
         if (prop && p !== prop) return;
@@ -4083,6 +4360,9 @@
         break;
       case 'od:inspect':
         inspectResult(String(data.selector || ''), keyIn(data), typeof data.text === 'string' ? data.text : null);
+        break;
+      case 'od:page-colors-request':
+        askColors(String(data.selector || ''), keyIn(data));
         break;
       case 'od:inspect-set':
         setOverride(String(data.selector || ''), keyIn(data), data.prop, data.value);

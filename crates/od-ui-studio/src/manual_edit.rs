@@ -14,7 +14,8 @@ use super::studio::StudioCtx;
 use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
 use crate::manual_model::{self as mm, History, Step};
-use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override};
+use crate::page_colors::{self, DesignColors, Swatch};
+use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override, PageColors};
 use crate::strip;
 use leptos::prelude::*;
 use od_contracts::{
@@ -113,6 +114,7 @@ impl Batch {
     /// Takes out the styles that the page does not follow: they are no
     /// change. Returns them.
     fn leave_out_unfollowed(&mut self) -> Vec<Override> {
+        strip::pair_backgrounds(&mut self.styles);
         let (out, styles) = std::mem::take(&mut self.styles)
             .into_iter()
             .partition(|o| o.unfollowed);
@@ -207,12 +209,26 @@ pub(super) fn ask_for_element(file: &str, i: &Inspected) -> String {
     with_which(i.alike.as_ref(), &request)
 }
 
+/// The colours to choose from for the element picked, as they were read when
+/// it was: their order stays while it is picked.
+#[derive(Clone, PartialEq)]
+pub struct Palette {
+    page: PageColors,
+    pub all: Vec<Swatch>,
+    /// The colours that the element had, by property.
+    pub first: BTreeMap<String, String>,
+}
+
 /// The edit panel's state, kept in [`super::preview_tools::Tools`].
 #[derive(Clone, Copy)]
 pub struct Manual {
     pub layers: RwSignal<Vec<Layer>>,
     /// The fonts of the page's texts, the most used one first.
     pub fonts: RwSignal<Vec<String>>,
+    /// None until the page answered for the element picked.
+    pub colors: RwSignal<Option<Palette>>,
+    /// The colours of the project's design system.
+    pub design: RwSignal<Option<DesignColors>>,
     pub selected: RwSignal<Option<ElementName>>,
     /// The picked element as the source has it, once read.
     pub element: RwSignal<Option<Result<SourceElementResponse, Unread>>>,
@@ -297,6 +313,8 @@ impl Manual {
         Self {
             layers: RwSignal::new(Vec::new()),
             fonts: RwSignal::new(Vec::new()),
+            colors: RwSignal::new(None),
+            design: RwSignal::new(None),
             selected: RwSignal::new(None),
             element: RwSignal::new(None),
             all_open: RwSignal::new(false),
@@ -357,6 +375,7 @@ impl Manual {
         }
         // Its element, if its read answers now, is not the next one's.
         self.read_seq.update_value(|n| *n = n.wrapping_add(1));
+        self.colors.set(None);
         self.selected.set(None);
         self.typed.set(None);
         self.found_text.set_value(None);
@@ -510,6 +529,63 @@ impl Manual {
             })
         });
         here + kept
+    }
+
+    /// The field of an attribute as it was before the user changed it, once
+    /// it differs from `now`. Tracks what it reads.
+    pub fn attribute_before(self, now: &str, field: fn(&mm::Drafts) -> &String) -> Option<String> {
+        self.element.track();
+        if self.doubt.get() {
+            return None;
+        }
+        let was = self
+            .book
+            .with_value(|b| b.clean().map(|d| field(d).clone()));
+        was.filter(|was| was != now)
+    }
+
+    /// The colours of the project's design system are known, or it has none.
+    pub fn set_design(self, design: Option<DesignColors>) {
+        self.design.set(design);
+        if self.colors.with_untracked(Option::is_some) {
+            self.colors.update(|c| {
+                if let Some(c) = c {
+                    let now = self
+                        .design
+                        .with_untracked(|d| page_colors::ordered(&c.page, d.as_ref()));
+                    c.all = page_colors::kept_order(&c.all, now);
+                }
+            });
+        }
+    }
+
+    /// The page told its colours for the element picked, which is `shown`.
+    pub(super) fn colors_read(self, page: &PageColors, shown: Option<&Inspected>) {
+        if !self.in_fields(true, &page.el) {
+            return;
+        }
+        let mut all = self
+            .design
+            .with_untracked(|d| page_colors::ordered(page, d.as_ref()));
+        let was = self.colors.get_untracked();
+        if let Some(was) = &was {
+            all = page_colors::kept_order(&was.all, all);
+        }
+        let first = was.map(|w| w.first).unwrap_or_else(|| {
+            let shown = shown.filter(|i| i.el == page.el);
+            shown.map_or_else(BTreeMap::new, |i| {
+                let had = |(prop, value): (&String, &String)| {
+                    let before = i.before.get(prop).unwrap_or(value);
+                    (prop.clone(), before.clone())
+                };
+                i.exact.iter().map(had).collect()
+            })
+        });
+        self.colors.set(Some(Palette {
+            page: page.clone(),
+            all,
+            first,
+        }));
     }
 
     /// How many changes the user must say more of (`doubt`) before they are
@@ -1073,6 +1149,7 @@ impl StudioCtx {
                 bridge::post_main(&pb::mark_picked(&sel, false, None));
                 bridge::post_main(&pb::inspect(&sel));
             }
+            bridge::post_main(&pb::page_colors_request(&sel));
         }
     }
 
@@ -1091,6 +1168,10 @@ impl StudioCtx {
         }
         bridge::post_main(&pb::mark_picked(el, scroll, None));
         self.inspect(el);
+        // Once for a pick: the same element keeps the ones it has.
+        if m.colors.with_untracked(Option::is_none) {
+            bridge::post_main(&pb::page_colors_request(el));
+        }
     }
 
     /// Find's pick of `selector`, which must hold the match `text`: the
@@ -1105,6 +1186,7 @@ impl StudioCtx {
         bridge::post_main(&pb::mark_picked(&el, true, Some(text)));
         self.tools.extracted.set(None);
         bridge::post_main(&pb::inspect_holding(&el, text));
+        bridge::post_main(&pb::page_colors_request(&el));
     }
 
     /// The frame answered the inspect of the picked element: read it from
@@ -2192,6 +2274,37 @@ mod forget_tests {
             assert_eq!(picked.to_send(), again.to_send());
             m.name_again(&named("h1"));
             assert_eq!(m.selected.get_untracked(), Some(again), "another's name");
+        });
+    }
+
+    /// #696: a variable has another value at another element, so its answer
+    /// must not reach the one picked since. A page read again keeps the order.
+    #[test]
+    fn colours_are_those_of_the_element_picked() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let m = Manual::new();
+            let read = |el: &str, sea: &str| {
+                let page: PageColors = serde_json::from_value(serde_json::json!({
+                    "selector": el, "element": el,
+                    "vars": [{ "name": "--sea", "value": sea, "refs": 1 }],
+                    "colors": [{ "value": "#ffffff", "open": 0, "other": 3 }],
+                }))
+                .unwrap();
+                m.colors_read(&page, None);
+            };
+            let css = |m: Manual| {
+                let all = m.colors.get_untracked().map(|c| c.all);
+                all.map(|l| l.iter().map(|s| s.value.clone()).collect::<Vec<_>>())
+            };
+            m.pick(Some("a.html"), &named("h1"));
+            m.pick(Some("a.html"), &named("p"));
+            read("h1", "#aa0000");
+            assert_eq!(css(m), None, "the answer for the one before");
+            read("p", "#0000aa");
+            assert_eq!(css(m).unwrap(), ["#0000aa", "#ffffff"]);
+            m.pick(Some("a.html"), &named("h1"));
+            assert_eq!(css(m), None, "those of the one before");
         });
     }
 

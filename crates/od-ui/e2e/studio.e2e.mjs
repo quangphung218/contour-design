@@ -1140,9 +1140,9 @@ try {
   await pickTool(page, 'edit-mode');
   await page.waitForTimeout(150);
   await title.click();
-  await page.getByTestId('manual-style-color').waitFor();
+  await page.getByTestId('manual-more-color').click();
   await page.getByTestId('manual-style-color').fill('rgb(10, 125, 59)');
-  await page.getByTestId('manual-style-color').press('Tab');
+  await page.getByTestId('manual-style-color').press('Enter');
   await until(async () => (await css(title, 'color')) === 'rgb(10, 125, 59)', 'inspect color');
   const sizeBefore = await css(title, 'font-size');
   await page.getByTestId('manual-style-font-size').fill('48px');

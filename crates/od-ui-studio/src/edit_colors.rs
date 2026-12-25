@@ -1,0 +1,462 @@
+//! The colour controls of the Edit strip (#696): the colours of the page as
+//! swatches, one Tab stop with the arrow keys in it; "+" opens the others and
+//! a field for a colour code. Which colours and in what order is in
+//! [`crate::page_colors`].
+
+use super::api;
+use super::edit_strip::{StyleField, color_input, put_back, tried, try_value, value_of};
+use super::focus::{group_keys, roving};
+use super::icons::{Glyph, icon};
+use super::menu_scrim::MenuFocus;
+use super::studio::StudioCtx;
+use crate::element_name::ElementName;
+use crate::i18n::{T, rebrand, t};
+use crate::page_colors::{self, DesignColors, Named, Row, Swatch};
+use crate::strip;
+use leptos::ev;
+use leptos::html::Div;
+use leptos::prelude::*;
+use od_contracts::DesignSystemSummary;
+use serde::Deserialize;
+use wasm_bindgen::JsCast;
+
+/// What the strip reads of `GET /api/design-systems/{id}/kit`.
+#[derive(Deserialize)]
+struct Kit {
+    summary: DesignSystemSummary,
+    #[serde(default)]
+    palette: Vec<KitColor>,
+    #[serde(default)]
+    tokens: Vec<KitToken>,
+}
+
+#[derive(Deserialize)]
+struct KitColor {
+    name: String,
+    hex: String,
+}
+
+#[derive(Deserialize)]
+struct KitToken {
+    name: String,
+    value: String,
+    group: String,
+}
+
+impl Kit {
+    fn colors(self) -> DesignColors {
+        // With no colour named in its text, the kit names them by their code.
+        let named = self.palette.into_iter().filter(|c| c.name != c.hex);
+        let tokens = self.tokens.into_iter().filter(|t| t.group == "color");
+        DesignColors {
+            title: rebrand(&self.summary.title).into_owned(),
+            names: named
+                .map(|c| Named {
+                    name: c.name,
+                    value: c.hex,
+                })
+                .collect(),
+            tokens: tokens
+                .map(|t| Named {
+                    name: t.name,
+                    value: t.value,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Reads the colours of the project's design system while the strip is there.
+/// Without them the colours have no name: nothing to say when it fails.
+pub(super) fn read_design(ctx: StudioCtx) {
+    let m = ctx.tools.manual;
+    let id = Memo::new(move |_| {
+        ctx.project
+            .with(|p| p.as_ref().and_then(|p| p.design_system_id.clone()))
+            .filter(|id| !id.is_empty())
+    });
+    Effect::new(move |_| {
+        let Some(now) = id.get() else {
+            m.set_design(None);
+            return;
+        };
+        ctx.tasks.spawn(async move {
+            let kit = api::get::<Kit>(&format!("/api/design-systems/{now}/kit")).await;
+            if id.try_get_untracked().flatten().as_ref() == Some(&now) {
+                m.set_design(kit.ok().map(Kit::colors));
+            }
+        });
+    });
+}
+
+/// The gradient or picture that the background of `el` has, or had before a
+/// colour was tried.
+fn image_of(ctx: StudioCtx, el: &ElementName) -> Option<String> {
+    ctx.tools.inspected.with(|i| {
+        let i = i.as_ref().filter(|i| i.el == *el)?;
+        let was = i.before.get(strip::BACKGROUND[1]);
+        was.or(i.image.as_ref())
+            .filter(|image| *image != "none")
+            .cloned()
+    })
+}
+
+pub(super) fn has_image(ctx: StudioCtx, el: &ElementName) -> bool {
+    image_of(ctx, el).is_some()
+}
+
+/// The colour that `el` has for `prop`: the variable or the code that was
+/// picked, else what the page shows.
+fn color_now(ctx: StudioCtx, el: &ElementName, prop: &str) -> Swatch {
+    let one = tried(ctx, el, prop).filter(|o| !o.unfollowed);
+    let value = one.as_ref().map(|o| strip::plain_value(&o.value));
+    let page = ctx.tools.inspected.with(|i| {
+        let i = i.as_ref().filter(|i| i.el == *el)?;
+        // Just put back: the page has not answered yet.
+        let was = i.before.get(prop).filter(|_| one.is_none());
+        was.or(i.exact.get(prop)).cloned()
+    });
+    let code = value.filter(|v| v.starts_with('#') || *v == "transparent");
+    Swatch {
+        value: code
+            .map(str::to_owned)
+            .or(page)
+            .unwrap_or_else(|| "transparent".to_owned()),
+        var: value.and_then(page_colors::var_name).map(str::to_owned),
+    }
+}
+
+/// The colour that the page has for `prop` of `el` with nothing tried.
+fn color_before(ctx: StudioCtx, el: &ElementName, prop: &str) -> Option<String> {
+    ctx.tools.inspected.with(|i| {
+        let i = i.as_ref().filter(|i| i.el == *el)?;
+        i.before.get(prop).or(i.exact.get(prop)).cloned()
+    })
+}
+
+/// How a swatch is painted. A picture is drawn as an icon: the app loads
+/// nothing that a page names.
+pub(super) fn chip(color: Option<&str>, image: Option<&str>) -> AnyView {
+    let none = color == Some("transparent");
+    let drawn = image.and_then(page_colors::gradient).map(str::to_owned);
+    let picture = (image.is_some() && drawn.is_none()).then(|| icon(Glyph::Image));
+    let color = color.filter(|_| !none).map(str::to_owned);
+    view! {
+        <span class="strip-chip" class:none=none aria-hidden="true">
+            <span class="strip-paint" style:background-color=color style:background-image=drawn>{picture}</span>
+        </span>
+    }
+    .into_any()
+}
+
+/// What a swatch is called: by the design system, by its variable, else by
+/// its code.
+fn name_of(ctx: StudioCtx, swatch: &Swatch) -> String {
+    let named = ctx.tools.manual.design.with(|d| {
+        d.as_ref()
+            .and_then(|d| d.name_of(&swatch.value).map(str::to_owned))
+    });
+    let var = || {
+        let name = swatch.var.as_ref()?.trim_start_matches('-');
+        Some(name.replace(['-', '_'], " "))
+    };
+    named.or_else(var).unwrap_or_else(|| swatch.value.clone())
+}
+
+/// One radio of a group of colours.
+fn radio(
+    name: String,
+    testid: String,
+    paint: AnyView,
+    on: Signal<bool>,
+    stop: Signal<bool>,
+    pick: impl Fn() + 'static,
+) -> impl IntoView {
+    view! {
+        <button class="strip-swatch" role="radio" aria-label=name.clone() data-tip=name data-testid=testid
+            aria-checked=move || on.get().to_string() tabindex=move || roving(stop.get())
+            on:click=move |_| pick()>
+            {paint}
+        </button>
+    }
+}
+
+/// The control of the colour `props[0]` of `el`; a background has its
+/// gradient or picture in `props` too.
+pub(super) fn color_field(
+    ctx: StudioCtx,
+    el: &ElementName,
+    props: &'static [&'static str],
+    label: T,
+    refused: RwSignal<bool>,
+) -> impl IntoView + use<> {
+    let m = ctx.tools.manual;
+    let prop = props[0];
+    let background = props.len() > 1;
+    let el = StoredValue::new(el.clone());
+    let now = Memo::new(move |_| el.with_value(|el| color_now(ctx, el, prop)));
+    let image = Memo::new(move |_| {
+        background
+            .then(|| el.with_value(|el| image_of(ctx, el)))
+            .flatten()
+    });
+    // The gradient is what the page shows: no colour took its place.
+    let image_on = Memo::new(move |_| {
+        let gone =
+            |el: &ElementName| tried(ctx, el, strip::BACKGROUND[1]).is_some_and(|o| !o.unfollowed);
+        image.with(Option::is_some) && !el.with_value(gone)
+    });
+    let wrap = NodeRef::<Div>::new();
+    let size = super::studio::observe_size(wrap);
+    let places = Memo::new(move |_| page_colors::places(size.get().0));
+    let row = Memo::new(move |_| {
+        let room =
+            places.get() - usize::from(background) - usize::from(image.with(Option::is_some));
+        let had = m
+            .colors
+            .with(|c| c.as_ref().and_then(|c| c.first.get(prop).cloned()))
+            .or_else(|| el.with_value(|el| color_before(ctx, el, prop)))
+            .unwrap_or_default();
+        m.colors.with(|c| {
+            let all = c.as_ref().map_or(&[][..], |c| &c.all);
+            now.with(|now| page_colors::row(all, &had, now, room))
+        })
+    });
+    let none_on = Signal::derive(move || {
+        background && !image_on.get() && now.with(|n| n.var.is_none() && n.value == "transparent")
+    });
+    let at = Memo::new(move |_| {
+        (!image_on.get())
+            .then(|| row.with(|r| now.with(|n| page_colors::chosen(&r.shown, n))))
+            .flatten()
+    });
+    // With none checked, Tab goes to the first.
+    let nothing = Signal::derive(move || !none_on.get() && !image_on.get() && at.get().is_none());
+
+    let pick = move |s: &Swatch| {
+        let el = el.get_value();
+        let had = untrack(|| color_before(ctx, &el, prop));
+        refused.set(false);
+        // The one it had: no change.
+        if had.as_ref() == Some(&s.value) && image.with_untracked(Option::is_none) {
+            put_back(ctx, &el, props);
+        } else {
+            refused.set(!try_value(ctx, &el, props, &s.css()));
+        }
+    };
+    let none = background.then(|| {
+        let clear = Swatch {
+            value: "transparent".to_owned(),
+            var: None,
+        };
+        radio(
+            t(T::EditNoColour).to_owned(),
+            format!("manual-none-{prop}"),
+            chip(Some("transparent"), None),
+            none_on,
+            Signal::derive(move || none_on.get() || nothing.get()),
+            move || pick(&clear),
+        )
+    });
+    let present = move || {
+        image.get().map(|image| {
+            radio(
+                t(T::EditBackgroundNow).to_owned(),
+                format!("manual-image-{prop}"),
+                chip(None, Some(&image)),
+                image_on.into(),
+                image_on.into(),
+                move || {
+                    refused.set(false);
+                    put_back(ctx, &el.get_value(), props);
+                },
+            )
+        })
+    };
+    let shown = Memo::new(move |_| row.with(|r| r.shown.clone()));
+    let swatches = move || {
+        let list = shown.get();
+        list.into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let on = Signal::derive(move || at.get() == Some(i));
+                let stop =
+                    Signal::derive(move || on.get() || (i == 0 && !background && nothing.get()));
+                radio(
+                    name_of(ctx, &s),
+                    format!("manual-color-{prop}"),
+                    chip(Some(&s.value), None),
+                    on,
+                    stop,
+                    move || pick(&s),
+                )
+            })
+            .collect_view()
+    };
+
+    let open = RwSignal::new(false);
+    let menu = NodeRef::<Div>::new();
+    close_and_keep(open, wrap);
+    let more = move || {
+        let Row { more, .. } = row.get_untracked();
+        if more.is_empty() {
+            return view! { <p class="strip-colors-none">{t(T::EditNoMoreColours)}</p> }.into_any();
+        }
+        view! {
+            <div class="strip-colors-grid" role="radiogroup" aria-label=t(T::EditColoursHere) data-testid="manual-more-colors"
+                on:keydown=move |ev| group_keys(&ev, false)>
+                {more.into_iter().enumerate().map(|(i, s)| radio(
+                    name_of(ctx, &s),
+                    "manual-more-color".to_owned(),
+                    chip(Some(&s.value), None),
+                    Signal::derive(|| false),
+                    Signal::derive(move || i == 0),
+                    move || {
+                        pick(&s);
+                        open.set(false);
+                    },
+                )).collect_view()}
+            </div>
+        }
+        .into_any()
+    };
+    // As hex, unless the user typed it another way.
+    let code = Memo::new(move |_| {
+        el.with_value(|el| {
+            if tried(ctx, el, prop).is_some() {
+                value_of(ctx, el, prop)
+            } else {
+                now.with(|n| n.value.clone())
+            }
+        })
+    });
+    view! {
+        <div class="strip-colors" node_ref=wrap>
+            <div class="strip-swatches" role="radiogroup" aria-label=t(label) data-testid=format!("manual-colors-{prop}")
+                on:keydown=move |ev| group_keys(&ev, true)>
+                {none}
+                {present}
+                {swatches}
+            </div>
+            <button class="strip-swatch strip-more" aria-label=t(T::EditMoreColours) data-tip=t(T::EditMoreColours) aria-haspopup="dialog"
+                aria-expanded=move || open.get().to_string() data-testid=format!("manual-more-{prop}")
+                on:click=move |ev| {
+                    // WebKit gives a button no focus at a press: Esc would
+                    // have nothing to go back to.
+                    let _ = event_target::<web_sys::Element>(&ev)
+                        .closest("button")
+                        .ok()
+                        .flatten()
+                        .and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok())
+                        .map(|b| b.focus());
+                    open.update(|o| *o = !*o);
+                }>
+                {icon(Glyph::Add)}
+            </button>
+            <Show when=move || open.get()>
+                <MenuFocus menu=menu on_close=move || {
+                    // Esc: what was being typed is not a change.
+                    m.typed.set(None);
+                    open.set(false);
+                }/>
+                <div class="popover up left strip-colors-pop" role="dialog" aria-label=t(T::EditColoursHere) data-testid="manual-colors-pop" node_ref=menu>
+                    <span class="strip-colors-title">{t(T::EditColoursHere)}</span>
+                    {more()}
+                    <div class="strip-colors-code">
+                        {el.with_value(|el| color_input(ctx, el, prop, T::EditMoreColours, format!("manual-style-{prop}-picker"), refused))}
+                        <StyleField ctx=ctx el=el.get_value() props=props label=T::EditColourCode testid=format!("manual-style-{prop}") refused=refused shown=code
+                            entered=Callback::new(move |()| {
+                                if !refused.get_untracked() {
+                                    open.set(false);
+                                }
+                            })/>
+                    </div>
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// Closes `open` on a press outside `wrap`, in the page too. A code being
+/// typed is tried first: the press may be on Save.
+fn close_and_keep(open: RwSignal<bool>, wrap: NodeRef<Div>) {
+    let close = move || {
+        let field = document()
+            .active_element()
+            .filter(|el| wrap.get_untracked().is_some_and(|w| w.contains(Some(el))))
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(field) = field {
+            let _ = field.blur();
+        }
+        open.set(false);
+    };
+    let down = window_event_listener(ev::mousedown, move |e| {
+        let inside = || {
+            let to = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+            wrap.get_untracked()
+                .is_some_and(|w| w.contains(to.as_ref()))
+        };
+        if open.get_untracked() && !inside() {
+            close();
+        }
+    });
+    // A press in the page takes the focus to its frame.
+    let left = window_event_listener(ev::blur, move |_| {
+        let framed = document()
+            .active_element()
+            .is_some_and(|el| el.tag_name() == "IFRAME");
+        if open.get_untracked() && framed {
+            close();
+        }
+    });
+    on_cleanup(move || {
+        down.remove();
+        left.remove();
+    });
+}
+
+/// "Hard to read here", while the text of `el` is.
+pub(super) fn hard_to_read(ctx: StudioCtx, el: &ElementName) -> impl IntoView + use<> {
+    let el = el.clone();
+    let hard = Memo::new(move |_| {
+        ctx.tools.inspected.with(|i| {
+            i.as_ref()
+                .filter(|i| i.el == el)
+                .and_then(|i| i.contrast)
+                .is_some_and(|c| c.ratio < c.needs)
+        })
+    });
+    move || {
+        hard.get().then(|| {
+            view! {
+                <span class="strip-note warn strip-hard" data-testid="manual-hard-to-read" title=t(T::EditHardToRead)>
+                    {icon(Glyph::Warning)}
+                    <span class="strip-note-words strip-long">{t(T::EditHardToRead)}</span>
+                    <span class="strip-short" aria-hidden="true">{t(T::EditHardShort)}</span>
+                </span>
+            }
+        })
+    }
+}
+
+/// What the design system calls the colour that `el` has.
+pub(super) fn color_name(
+    ctx: StudioCtx,
+    el: &ElementName,
+    prop: &'static str,
+) -> impl IntoView + use<> {
+    let el = el.clone();
+    let name = Memo::new(move |_| {
+        let now = color_now(ctx, &el, prop);
+        ctx.tools.manual.design.with(|d| {
+            let d = d.as_ref()?;
+            let name = d.name_of(&now.value)?;
+            Some(format!("{name}, {}", d.title))
+        })
+    });
+    move || {
+        name.get().map(|name| {
+            view! { <span class="strip-color-name" data-testid="manual-color-name" title=name.clone()>{name.clone()}</span> }
+        })
+    }
+}

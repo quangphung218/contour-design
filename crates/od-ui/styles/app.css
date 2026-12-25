@@ -2209,7 +2209,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-note { flex: none; display: inline-flex; align-items: center; gap: var(--space-0-5); color: var(--color-text-secondary); font-size: var(--text-xs); white-space: nowrap; }
 /* A name with a note beside it: both are whole in two lines of small text. The
    words of the warning show where there is room, else its icon says them. */
-.strip-label:has(> .strip-note) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
+.strip-label:has(> .strip-note:not(.strip-before)) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
 .strip-label > .strip-note { flex: 0 1 auto; min-width: min-content; line-height: 12px; white-space: normal; }
 .strip-label > .strip-note.warn { flex: none; }
 @container control (max-width: 260px) {
@@ -2227,6 +2227,58 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-field > .btn { flex: none; }
 .strip-step { flex: none; width: 28px; height: 30px; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); color: var(--color-text-secondary); font-size: var(--text-md); line-height: 1; cursor: pointer; }
 .strip-step:hover { background: var(--color-fill); color: var(--color-text); }
+/* A colour control: the page's colours, one Tab stop, and "+". The swatch is
+   the whole target; its colour is drawn a little smaller, ring around it. */
+.strip-colors { position: relative; display: flex; align-items: center; min-width: 0; width: 100%; }
+.strip-swatches { display: flex; min-width: 0; }
+.strip-swatch { flex: 0 1 28px; box-sizing: border-box; display: grid; place-items: center; min-width: 20px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.strip-swatch:hover { background: var(--color-fill); }
+.strip-swatch:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -1px; }
+.strip-swatch > .strip-chip { width: 18px; height: 18px; }
+.strip-swatch[aria-checked="true"] > .strip-chip { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.strip-swatch:focus-visible[aria-checked="true"] { outline-offset: 1px; }
+/* What the page is seen through shows a checkerboard. */
+.strip-chip { flex: none; box-sizing: border-box; display: block; width: 12px; height: 12px; overflow: hidden; border-radius: var(--radius-xs); background: repeating-conic-gradient(#d0d0d0 0 25%, #fff 0 50%) 50% / 8px 8px; }
+.strip-chip.none { background: linear-gradient(to top right, transparent calc(50% - 1px), #d33 calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)), #fff; }
+.strip-paint { box-sizing: border-box; display: grid; place-items: center; width: 100%; height: 100%; border-radius: inherit; box-shadow: inset 0 0 0 1px rgb(128 128 128 / 0.45); }
+.strip-paint > .ico { width: 80%; height: 80%; padding: 1px; border-radius: 2px; background: #fff; color: #333; }
+.strip-more { flex: none; width: 24px; }
+.strip-more > .ico { width: var(--icon-sm); height: var(--icon-sm); }
+.strip-colors-pop { bottom: calc(100% + 4px); width: 244px; min-width: 0; gap: var(--space-2); padding: var(--space-3); }
+.strip-control:nth-child(n+3) .strip-colors-pop { right: 0; left: auto; transform-origin: bottom right; }
+.strip-colors-title { font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.strip-colors-grid { display: grid; grid-template-columns: repeat(8, 1fr); justify-items: center; }
+.strip-colors-grid > .strip-swatch { width: 100%; max-width: 28px; }
+.strip-colors-none { margin: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
+.strip-colors-code { display: flex; align-items: center; gap: var(--space-1); padding-top: var(--space-2); border-top: 1px solid var(--color-border-subtle); }
+.strip-colors-code > .swatch { flex: none; width: 30px; height: 30px; }
+.strip-colors-code > .input { flex: 1; min-width: 0; height: 30px; font-family: var(--font-mono); font-size: var(--text-xs); }
+/* Beside the name of the control, which stays whole. */
+.strip-label:has(> .strip-color-name) > .strip-control-name { flex: 1 0 auto; }
+.strip-color-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-secondary); font-size: var(--text-xs); }
+/* What a changed control was, on the button that puts it back. */
+.strip-label > .strip-before { flex: none; gap: var(--space-1); height: 20px; padding: 0 var(--space-1-5); border: 0; border-radius: var(--radius-sm); background: var(--color-accent-soft); color: var(--color-accent-text); font-family: inherit; white-space: nowrap; cursor: pointer; }
+.strip-before:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.strip-note .strip-short { display: none; }
+/* In a narrow control the name of the colour goes first, then the words. */
+@container control (max-width: 260px) {
+  .strip-label:has(> .strip-note:not(.strip-before)) > .strip-color-name { display: none; }
+  /* Alone it has room for the short words. The value that the page keeps is
+     said first. */
+  .strip-label:not(:has(> .strip-note:not(.strip-hard))) > .strip-hard { flex: 0 1 auto; }
+  .strip-label:not(:has(> .strip-note:not(.strip-hard))) > .strip-hard > .strip-short { display: inline; }
+  .strip-label:has(> .strip-force) > .strip-hard { display: none; }
+}
+@container control (min-width: 201px) and (max-width: 260px) {
+  .strip-label:not(:has(> .strip-note:not(.strip-hard, .strip-before))) > .strip-hard { flex: 0 1 auto; }
+  .strip-label:not(:has(> .strip-note:not(.strip-hard, .strip-before))) > .strip-hard > .strip-short { display: inline; }
+}
+@container control (max-width: 200px) {
+  .strip-label > .strip-color-name { display: none; }
+  /* Two notes: the old value is in the tooltip. */
+  .strip-label:has(> .strip-note:not(.strip-before)) .strip-before-words { display: none; }
+  .strip-label:has(> .strip-before) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
+}
 .strip-all-panel { flex: none; display: flex; flex-direction: column; height: var(--strip-all-height); border-top: 1px solid var(--color-border-subtle); }
 .strip-all-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-3); }
 .strip-all-scroll > .layer-list { max-height: none; }

@@ -1,0 +1,1 @@
+- Choose a text or background colour from the colours of the page, and put one changed control back to how it was (#696).

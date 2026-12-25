@@ -289,17 +289,39 @@ pub fn sides(prop: &str) -> &'static [&'static str] {
     }
 }
 
+/// The background's colour, and its gradient or picture: a colour picked
+/// takes the place of both, so the two are one change.
+pub const BACKGROUND: [&str; 2] = ["background-color", "background-image"];
+
+/// A page that keeps one part of a background tried shows nothing of it: it
+/// follows neither part.
+pub fn pair_backgrounds(tried: &mut [Override]) {
+    let part = |o: &Override| BACKGROUND.contains(&o.prop.as_str());
+    let kept: Vec<_> = tried
+        .iter()
+        .filter(|o| o.unfollowed && part(o))
+        .map(|o| o.el.clone())
+        .collect();
+    for o in tried.iter_mut().filter(|o| part(o)) {
+        o.unfollowed |= kept.contains(&o.el);
+    }
+}
+
 /// How many changes the styles tried are. One that the page does not follow
-/// is none, and the two sides of an icon's Size are one.
+/// is none; the two sides of an icon's Size are one, and so are the two parts
+/// of a background.
 #[must_use]
 pub fn style_changes(tried: &[Override]) -> usize {
+    let with = |o: &Override, prop: &str| {
+        let mut others = tried.iter().filter(|w| w.prop == prop && w.el == o.el);
+        others.next().cloned()
+    };
     let counts = |o: &&Override| {
-        !o.unfollowed
-            && !(o.tag == "svg"
-                && o.prop == "height"
-                && tried
-                    .iter()
-                    .any(|w| w.prop == "width" && w.el == o.el && w.value == o.value))
+        let same_size = o.tag == "svg"
+            && o.prop == "height"
+            && with(o, "width").is_some_and(|w| w.value == o.value);
+        let same_background = o.prop == BACKGROUND[1] && with(o, BACKGROUND[0]).is_some();
+        !o.unfollowed && !same_size && !same_background
     };
     tried.iter().filter(counts).count()
 }
@@ -481,5 +503,15 @@ mod tests {
             2
         );
         assert_eq!(style_changes(&[tried("svg", "height", false)]), 1);
+        let mut background = [
+            tried("div", "background-color", false),
+            tried("div", "background-image", false),
+        ];
+        assert_eq!(style_changes(&background), 1);
+        // The gradient stays (`!important`): the colour under it is not seen.
+        background[1].unfollowed = true;
+        pair_backgrounds(&mut background);
+        assert!(background[0].unfollowed);
+        assert_eq!(style_changes(&background), 0);
     }
 }

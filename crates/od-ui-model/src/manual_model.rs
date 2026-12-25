@@ -456,6 +456,12 @@ impl DraftBook {
         })
     }
 
+    /// What the fields held when they were last clean.
+    #[must_use]
+    pub fn clean(&self) -> Option<&Drafts> {
+        self.clean.as_ref()
+    }
+
     /// True when `typed` holds a change not written yet.
     #[must_use]
     pub fn dirty(&self, typed: &Drafts) -> bool {
