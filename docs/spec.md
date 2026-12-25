@@ -582,7 +582,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 | Style overrides | Set, reset, replay, extract |
 | Palette, tweaks, edit | Recolour, show the parameter panel, edit text |
 | Snapshot | Capture **without a real screenshot**: clone the DOM, copy computed styles, draw via SVG foreignObject |
-| Export-capture | Wait for fonts, images and 2 animation frames; end finite animations and transitions, pause infinite ones (again after showing each slide; films leave them playing); walk each slide. A page that is not a deck is captured when it is stable, see below |
+| Export-capture | Wait for fonts, images and 2 animation frames; end finite animations and transitions, pause infinite ones (again after showing each slide; a film sets the time of each frame, see "HyperFrames MP4 pipeline"); walk each slide. A page that is not a deck is captured when it is stable, see below |
 | Guard | Anti redirect loop (always on), block focus stealing, Web Storage shim, measure content size |
 
 **Stable page** (Contour addition, #691; `crates/od-render-cdp/src/watch.js`, `late.js`). One rule for every still export of a page that is not a deck (PNG, JPEG, WebP, PDF):
@@ -641,7 +641,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 1. The agent creates a composition in `.hyperframes-cache/<id>`, with `hyperframes.json`, `meta.json` and `index.html`. The page must register `window.__timelines`.
 2. Read width, height, fps (default 30) from the element with `data-composition-id`.
 3. Inject the HyperFrames runtime (an external Apache-2.0 library) and the frame bridge.
-4. For each frame i: seek to t = i/fps, capture a PNG. If the page needs a project file that is over 50 MiB or cannot be read, the export stops and names the file. If a file does not load in time, the export stops and tells how long it waited.
+4. For each frame i: seek to t = i/fps, capture a PNG. CSS animations, transitions and Web Animations are at t too: their clock stops before the page loads, and each frame sets their time. If the page needs a project file that is over 50 MiB or cannot be read, the export stops and names the file. If a file does not load in time, the export stops and tells how long it waited.
 5. ffmpeg: libx264, `yuv420p`, `+faststart`, pad dimensions to even numbers, 5-minute timeout.
 
 **Boundary for the Rust version**: everything that needs a browser engine goes through **one `Renderer` trait** with 4 operations:

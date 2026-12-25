@@ -14,6 +14,7 @@ mod bridge_selectors;
 mod chrome;
 mod deck_framework;
 mod deck_templates;
+mod films;
 mod interrupted;
 mod late_content;
 mod launch_flags;

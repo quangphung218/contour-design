@@ -1,7 +1,7 @@
 //! Real Chrome (QA-113): exports show a page as it looks once its entrance
 //! animations end, not the first frame of them. Agent-made pages commonly
 //! fade or slide their hero in; the PDF lost the title and the PNG came out
-//! faded. A motion export still plays CSS animations frame by frame.
+//! faded. Films play their animations frame by frame: `films.rs`.
 //!
 //! Needs Chrome, Edge or Chromium (`OD_CHROME_PATH` or a standard install).
 //! Missing browser = failure, unless `OD_SKIP_CHROME_TESTS=1` is set.
@@ -13,8 +13,7 @@ use crate::common;
 
 use common::{hex, pixel, write};
 
-use od_export::renderer::frame_file_name;
-use od_export::{CaptureOptions, DeckMode, FrameOptions, Renderer};
+use od_export::{CaptureOptions, DeckMode, Renderer};
 
 const TITLE: [u8; 3] = [230, 30, 30];
 const LEDE: [u8; 3] = [30, 30, 230];
@@ -103,19 +102,6 @@ mark();
 </script></body></html>"#,
         l = hex(LEDE),
     )
-}
-
-/// A film without a timeline script: the CSS animation (fill `none`, so a
-/// finished one leaves `document.getAnimations()`) is the motion.
-fn film_html() -> String {
-    r#"<!doctype html><html><head><style>
-html,body{margin:0;background:#fff}
-@keyframes slide { from { transform: translateX(0); } to { transform: translateX(1200px); } }
-.box{position:absolute;left:0;top:300px;width:300px;height:300px;background:#1e1ee6;animation:slide 2s linear}
-</style></head><body>
-<div data-composition-id="main" data-duration="2" data-width="1920" data-height="1080">
-<div class="box"></div></div></body></html>"#
-        .to_owned()
 }
 
 fn close(a: [u8; 3], b: [u8; 3]) -> bool {
@@ -236,27 +222,4 @@ async fn exports_wait_for_entrance_animations() {
         text.contains("Slide one") && text.contains("Slide two"),
         "deck PDF text: {text:?}"
     );
-
-    // --- A film still moves: CSS animations play frame by frame.
-    let film = write(dir.path(), "film.html", &film_html());
-    let frames_dir = dir.path().join("frames");
-    let frames = renderer
-        .render_frames(
-            &film,
-            FrameOptions {
-                fps: 5,
-                duration_ms: 2000,
-                require_timeline: false,
-            },
-            &frames_dir,
-        )
-        .await
-        .unwrap();
-    assert_eq!(frames.count, 10);
-    let first = std::fs::read(frames_dir.join(frame_file_name(0))).unwrap();
-    let last = std::fs::read(frames_dir.join(frame_file_name(frames.count - 1))).unwrap();
-    // At 0 s the box is at the left edge; at 1.8 s it has moved 1080 px.
-    assert!(close(pixel(&first, 150, 450), [30, 30, 230]), "first frame");
-    assert!(close(pixel(&last, 150, 450), [255, 255, 255]), "last frame");
-    assert!(close(pixel(&last, 1230, 450), [30, 30, 230]), "last frame");
 }

@@ -22,24 +22,20 @@ pub enum Animations {
     /// Still exports (PDF, images, slides, layouts): show the page as it
     /// looks once its entrance animations end (QA-113).
     Finish,
-    /// Films: leave them running; frames seek them one by one. A finished
+    /// Films: leave them at their start, where the page's clock holds them
+    /// ([`super::Session`], `watch`); frames seek them one by one. A finished
     /// animation with fill `none` leaves `document.getAnimations()`, so a
     /// seek would no longer reach it and the film would not move.
     Play,
 }
 
-/// `async function` that ends every finite animation and transition
-/// (CSS, Web Animations) and pauses the infinite ones at their start (the
-/// same frame in every tab and every export, #532), then
-/// waits two frames; again while that started new ones (a transition set
-/// off by an `animationend` or by a script on load), up to 5 rounds.
+/// `function` returning every animation of the page.
 /// `document.getAnimations()` leaves out shadow trees and frames, so the
 /// animations are gathered from the document, every open shadow root and
 /// every frame whose document can be read, at any depth. Closed shadow
 /// roots cannot be reached, and animations a script draws itself frame by
 /// frame are not seen.
-fn finish_animations_fn() -> &'static str {
-    r"function odAllAnimations() {
+const ALL_ANIMATIONS: &str = r"function odAllAnimations() {
     const out = [];
     const seen = new Set();
     const visit = (root) => {
@@ -57,8 +53,15 @@ fn finish_animations_fn() -> &'static str {
     };
     visit(document);
     return out;
-  }
-  async function odFinishAnimations() {
+  }";
+
+/// `async function` that ends every finite animation and transition
+/// (CSS, Web Animations) and pauses the infinite ones at their start (the
+/// same frame in every tab and every export, #532), then
+/// waits two frames; again while that started new ones (a transition set
+/// off by an `animationend` or by a script on load), up to 5 rounds.
+/// Needs [`ALL_ANIMATIONS`] before it.
+const FINISH_ANIMATIONS: &str = r"async function odFinishAnimations() {
     for (let round = 0; round < 5; round++) {
       let ended = 0;
       for (const a of odAllAnimations()) {
@@ -75,8 +78,7 @@ fn finish_animations_fn() -> &'static str {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       if (!ended) break;
     }
-  }"
-}
+  }";
 
 /// Notes, from before the page's first script on, what a page still has to
 /// add: its timers, its growth, whether it listens for scrolling. For the
@@ -128,6 +130,7 @@ pub fn settle(animations: Animations) -> String {
     format!(
         r#"(async () => {{
   {slides}
+  {all}
   {finish}
   {watches}
   // An image below the fold would start to load only once the capture
@@ -164,7 +167,8 @@ pub fn settle(animations: Animations) -> String {
   return {{ slides: slides.length, w, h, scrollHeight, builds }};
 }})()"#,
         slides = slides_fn(),
-        finish = finish_animations_fn(),
+        all = ALL_ANIMATIONS,
+        finish = FINISH_ANIMATIONS,
         finish_now = animations == Animations::Finish,
         watches = WATCHES,
     )
@@ -271,6 +275,7 @@ pub fn show_slide(i: usize, w: u32, h: u32) -> String {
     format!(
         r#"(async () => {{
   {slides}
+  {all}
   {finish}
   const slides = odSlides();
   let style = document.getElementById('od-capture-style');
@@ -319,7 +324,8 @@ pub fn show_slide(i: usize, w: u32, h: u32) -> String {
   return true;
 }})()"#,
         slides = slides_fn(),
-        finish = finish_animations_fn(),
+        all = ALL_ANIMATIONS,
+        finish = FINISH_ANIMATIONS,
         css = js_str(&css),
         active = ACTIVE_CLASSES,
     )
@@ -373,6 +379,7 @@ pub fn print_slides(w: u32, h: u32, paper_in: (f64, f64)) -> String {
     format!(
         r#"(async () => {{
   {slides}
+  {all}
   {finish}
   const slides = odSlides();
   const style = document.createElement('style');
@@ -412,13 +419,15 @@ pub fn print_slides(w: u32, h: u32, paper_in: (f64, f64)) -> String {
   return slides.length;
 }})()"#,
         slides = slides_fn(),
-        finish = finish_animations_fn(),
+        all = ALL_ANIMATIONS,
+        finish = FINISH_ANIMATIONS,
         css = js_str(&css),
         active = ACTIVE_CLASSES,
     )
 }
 
-/// Installs the frame bridge over `window.__timelines` and waits for the
+/// Installs the frame bridge over `window.__timelines` and the page's CSS and
+/// Web Animations, and waits for the
 /// root composition's timeline to register: not at all without scripts,
 /// 1 s when the root declares `data-duration` and `require_timeline` is
 /// off, else up to 15 s (a required timeline may register late, after a
@@ -426,6 +435,14 @@ pub fn print_slides(w: u32, h: u32, paper_in: (f64, f64)) -> String {
 /// `{duration, timelines, rootId, rootTimeline}`: `duration` in seconds is
 /// the root's `data-duration`, else the longest registered timeline;
 /// `rootTimeline` whether `window.__timelines[rootId]` exists.
+///
+/// The bridge puts each animation at the film's time, counted from where it
+/// began: the start of the film, or the end of the one before it. The page's
+/// own clock stands still meanwhile ([`Animations::Play`]), so nothing here
+/// depends on how fast the computer is. Two are not at their time: one that a
+/// timeline or a timer starts midway counts from 0 s, and one that runs
+/// backwards with fill `none` is in no list at its first moment, so it is not
+/// seen.
 pub fn frame_ready(require_timeline: bool) -> String {
     r#"(async () => {
   const root = document.querySelector('[data-composition-id]');
@@ -450,15 +467,58 @@ pub fn frame_ready(require_timeline: bool) -> String {
     await new Promise((r) => setTimeout(r, 50));
   }
   const clips = Array.from(document.querySelectorAll('[data-start][data-duration]')).filter((el) => el !== root);
+  __OD_ALL_ANIMATIONS__
+  const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // Every animation of the film, kept from when it is first seen: one that
+  // is over and has fill `none` is no longer listed. `since`: the time of
+  // the film it began at, ms; `from`: its own time then.
+  const film = new Map();
+  let at = 0;
+  // Stops at the end of an animation left (`seek`), two frames each: a page
+  // may start one short animation after the other without end.
+  let stops = 500;
+  const note = (since, own) => {
+    for (const a of odAllAnimations()) {
+      // One that follows the scroll position takes no time: a percentage, or
+      // nothing on a page that does not scroll.
+      if (film.has(a) || (a.timeline && typeof a.timeline.currentTime !== 'number')) continue;
+      film.set(a, { since, from: own ? Math.max(0, a.currentTime || 0) : 0 });
+    }
+    // Setting the time of a canceled one would start it again.
+    for (const a of film.keys()) if (a.playState === 'idle') film.delete(a);
+  };
+  const place = (now) => {
+    for (const [a, { since, from }] of film) a.currentTime = from + Math.max(0, now - since) * a.playbackRate;
+  };
+  // When, in the film, `a` is over.
+  const endOf = (a, { since, from }) => {
+    const rate = a.playbackRate;
+    const end = a.effect ? a.effect.getComputedTiming().endTime : Infinity;
+    return since + (rate > 0 ? (end - from) / rate : rate < 0 ? from / -rate : Infinity);
+  };
   window.__odFrame = {
     async seek(t) {
+      const now = t * 1000;
+      note(0, true);
+      // What the page does at the end of an animation, another one after it,
+      // is part of the film: stop at each end on the way.
+      for (; stops > 0; stops--) {
+        const next = Math.min(...Array.from(film, ([a, k]) => endOf(a, k)).filter((end) => end > at && end <= now));
+        if (!Number.isFinite(next)) break;
+        at = next;
+        place(at);
+        await frame();
+        note(at, true);
+      }
+      at = now;
       for (const tl of timelines()) {
         if (typeof tl.pause === 'function') tl.pause();
         if (typeof tl.seek === 'function') tl.seek(t, false); else tl.totalTime(t, false);
       }
-      if (document.getAnimations) {
-        for (const a of document.getAnimations()) { a.pause(); a.currentTime = t * 1000; }
-      }
+      // One that a timeline has just started: the film may have come here in
+      // one step, so when it began is not known. It counts from 0 s.
+      note(0, false);
+      place(now);
       for (const el of clips) {
         const start = Number(el.getAttribute('data-start'));
         const dur = Number(el.getAttribute('data-duration'));
@@ -469,7 +529,7 @@ pub fn frame_ready(require_timeline: bool) -> String {
       for (const v of document.querySelectorAll('video')) {
         try { v.pause(); v.currentTime = t; } catch (_) {}
       }
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await frame();
       return true;
     }
   };
@@ -485,6 +545,7 @@ pub fn frame_ready(require_timeline: bool) -> String {
   const rootTimeline = !!(all && typeof all === 'object' && (id ? all[id] : timelines().length > 0));
   return { duration, timelines: timelines().length, rootId: id, rootTimeline };
 })()"#
+        .replace("__OD_ALL_ANIMATIONS__", ALL_ANIMATIONS)
         .replace("__OD_REQUIRE_TIMELINE__", if require_timeline { "true" } else { "false" })
 }
 

@@ -26,6 +26,7 @@ mod launch_services;
 mod script;
 mod warm;
 
+use chromiumoxide::cdp::browser_protocol::animation;
 use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::{
@@ -1531,9 +1532,22 @@ impl Session {
 
     /// Closes the dialogs of the next page of `page`, and watches what it
     /// still has to add ([`script::watch`]), for a still export. A film is
-    /// shown frame by frame: it has no moment at which it is whole.
+    /// shown frame by frame: it has no moment at which it is whole. The clock
+    /// of its CSS and Web Animations stands still from before the page loads:
+    /// on a busy computer an animation was over before the first frame, and
+    /// one with fill `none` is out of reach then (`script::frame_ready`).
     async fn watch(&self, page: &Page) -> RenderResult<Option<Dialogs>> {
         if self.purpose == Purpose::Film {
+            let what = "holding the film's animations";
+            // Chrome 159 keeps the rate over a navigation without `enable`
+            // too; the protocol does not promise it.
+            self.step(what, page.execute(animation::EnableParams::default()))
+                .await?;
+            self.step(
+                what,
+                page.execute(animation::SetPlaybackRateParams::new(0.0)),
+            )
+            .await?;
             return Ok(None);
         }
         let dialogs = Dialogs::closed_in(page).await?;

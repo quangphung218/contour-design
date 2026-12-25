@@ -39,7 +39,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
    - `tests/stuck_exit.rs::a_browser_that_never_exits_does_not_hang_the_export`
 9. The failure reason survives the retry: an empty child error keeps LaunchServices' reason.
    - `src/lib.rs::a_child_that_says_nothing_keeps_why_launch_services_failed`
-10. Still exports finish entrance animations and pause infinite ones; MP4 frames leave them playing.
+10. Still exports finish entrance animations and pause infinite ones. MP4 frames never do: see 21.
     - `tests/animations.rs::exports_wait_for_entrance_animations` (real Chrome)
 11. Test bundles are never quarantined (else Gatekeeper shows a dialog on the developer's screen).
     - `src/launch_services.rs::unquarantine_clears_a_bundle_all_the_way_down`
@@ -112,6 +112,12 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     after the wait began loads the page again and exports it at once, `late` (`CdpRenderer::still`, `Purpose::Plain`),
     within `RESCUE_LIMIT`; a browser that quit still fails. Open a new still export through `CdpRenderer::still`.
     - `tests/interrupted.rs` (real Chrome)
+21. Frame N of a film shows the page's animations as they are at N / fps, however slow the computer is. Their clock
+    stands still from before the page loads (`Session::watch`: CDP `Animation.setPlaybackRate` 0, in every tab), and
+    `script::frame_ready` puts each one at the film's time. It keeps every animation it has seen, also in shadow roots
+    and frames, and stops at the end of each, where the page may start the next one. A new kind of animation needs a
+    row in `ROWS` of the test.
+    - `tests/films.rs` (real Chrome)
 
 ## Traps
 - A CSS background is in no list a page can wait on: the gate says which pictures it gave, and the page decodes them.
@@ -121,7 +127,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 - A paused request the page dropped meanwhile answers with an error: go on with the next one, never stop the gate.
 - The GitHub macOS runner's Chrome is quarantined, so `open` waits for Gatekeeper forever (#233).
 - A `ps -A` right beside the child launch loses a fast-exiting child's stderr (chromiumoxide 0.9.1 race, still open).
-- A finished animation with fill `none` leaves `getAnimations()`; never `Finish` before MP4 frames.
+- A finished animation with fill `none` leaves `getAnimations()`; never `Finish` before MP4 frames, and never let one
+  run by the computer's clock: any page with a script waits 1 s for its timeline, longer than most entrances.
 - A WebSocket Close frame leaves chromiumoxide's handler pending; that case only ends at `STEP_TIMEOUT`.
 - `getComputedStyle` keeps `oklch()` and `lab()` as written: convert colours in the page script, not in Rust.
 - A print probe of a template's `example.html` sees no `assets/`: bundle it first (`standalone::bundle`).
