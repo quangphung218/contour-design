@@ -17,7 +17,7 @@
   // began or last added something: a clock adds nothing.
   const PATIENCE = 2500;
 
-  const { MutationObserver, MessageChannel, Promise, Reflect, Map, WeakMap, Set, Math, Number } = window;
+  const { eval: runScript, String, MutationObserver, MessageChannel, Promise, Reflect, Map, WeakMap, Set, Math, Number } = window;
   const now = performance.now.bind(performance);
   const native = {
     now,
@@ -41,6 +41,9 @@
     scrolls: false,
     // A slide came after the parser was done: a script builds the deck.
     builds: false,
+    // When, by the delays, the last timer that ran was due: which timers a
+    // page that is loaded once more may run (`script::plain_timers`).
+    ran: 0,
   };
 
   // The run of timers whose callback is running, its promise jobs included:
@@ -48,9 +51,10 @@
   let current = null;
   const channel = new MessageChannel();
   channel.port1.onmessage = () => { current = null; };
-  const run = (chain, fn, args) => {
+  const run = (entry, fn, args) => {
     watch.moved = true;
-    current = chain;
+    watch.ran = Math.max(watch.ran, entry.due);
+    current = entry.chain;
     channel.port2.postMessage(0);
     return Reflect.apply(fn, window, args);
   };
@@ -62,7 +66,7 @@
   const idles = new Map();
   const add = (map, id, delay) => {
     const chain = current || { began: now(), grew: -Infinity };
-    const entry = { chain, first: !current, delay };
+    const entry = { chain, first: !current, delay, due: watch.ran + delay };
     map.set(id, entry);
     return entry;
   };
@@ -70,28 +74,36 @@
     const original = window[name];
     if (typeof original !== 'function') return;
     window[name] = { [name](fn, ...rest) {
-      if (typeof fn !== 'function') return Reflect.apply(original, window, arguments);
+      if (typeof fn !== 'function') {
+        if (map !== timers) return Reflect.apply(original, window, arguments);
+        const script = fn;
+        fn = () => runScript(String(script));
+      }
       let entry;
       const extra = map === timers ? rest.slice(1) : null;
       const id = original.call(window, (...given) => {
         map.delete(id);
-        return run(entry.chain, fn, extra || given);
+        return run(entry, fn, extra || given);
       }, ...(rest.length ? [rest[0]] : []));
       entry = add(map, id, delayOf(rest[0]));
       return id;
     } }[name];
   };
-  const msOf = (delay) => Math.max(0, Number(delay) || 0);
+  // As the browser reads it: `Infinity` is 0.
+  const msOf = (delay) => Math.max(0, Number(delay) | 0);
   once('setTimeout', timers, msOf);
   once('requestAnimationFrame', frames, () => 0);
   once('requestIdleCallback', idles, () => 0);
   const setEvery = window.setInterval;
   window.setInterval = { setInterval(fn, delay, ...args) {
-    if (typeof fn !== 'function') return Reflect.apply(setEvery, window, arguments);
+    if (typeof fn !== 'function') {
+      const script = fn;
+      fn = () => runScript(String(script));
+    }
     let entry;
     const id = setEvery.call(window, () => {
       entry.first = false;
-      return run(entry.chain, fn, args);
+      try { return run(entry, fn, args); } finally { entry.due += Math.max(entry.delay, 4); }
     }, delay);
     entry = add(timers, id, msOf(delay));
     return id;

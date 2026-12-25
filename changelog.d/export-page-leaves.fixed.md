@@ -1,1 +1,1 @@
-- Export a page as an image or a PDF when it leaves by itself, also on a busy computer, and never as a blank one (#719).
+- Export a page as an image or a PDF when it leaves by itself, also on a busy computer (#719).

@@ -82,12 +82,12 @@ const FINISH_ANIMATIONS: &str = r"async function odFinishAnimations() {
     }
   }";
 
-/// The browser's own `setTimeout`, for our scripts: [`PLAIN_TIMERS`] holds
+/// The browser's own `setTimeout`, for our scripts: [`plain_timers`] holds
 /// the page's, and a page may have replaced it. Set in films and in the go
 /// without a wait; `watch.js` counts none as long as ours.
 const TIMERS: &str = "(window[Symbol.for('od.timers')] || window)";
 /// Before a script of ours shows something new of a deck: see
-/// [`PLAIN_TIMERS`].
+/// [`plain_timers`].
 const RENEW_TIMERS: &str =
     "if (window[Symbol.for('od.timers')]) window[Symbol.for('od.timers')].renew();";
 
@@ -100,18 +100,31 @@ const RENEW_TIMERS: &str =
 /// long the export takes. An idle computer took about that long. A slide that
 /// is shown has as long again for the timers it sets (`renew`); those held
 /// before stay so.
-pub const PLAIN_TIMERS: &str = r"(() => {
-  const MOST = 250;
+///
+/// A page that loads slowly had run more of them by then, and was there
+/// still: they run up to `ran` ([`mark_here`]), if that is more.
+pub fn plain_timers(ran: u64) -> String {
+    PLAIN_TIMERS
+        .replace("__OD_MOST__", &PLAIN_MOST.to_string())
+        .replace("__OD_RAN__", &ran.to_string())
+}
+
+/// How far the timers of a page loaded once more run at least, ms.
+pub const PLAIN_MOST: u64 = 250;
+
+const PLAIN_TIMERS: &str = r"(() => {
+  const MOST = __OD_MOST__;
   const { Math, Number, Reflect, Object, String, eval: runScript } = window;
   // When, by the delays, the last timer that ran was due.
   let time = 0;
-  let until = MOST;
+  let until = Math.max(MOST, __OD_RAN__);
   const own = { renew() { until = time + MOST; } };
   for (const name of ['setTimeout', 'setInterval']) {
     const original = window[name].bind(window);
     own[name] = original;
     window[name] = { [name](fn, delay, ...args) {
-      const ms = Math.max(0, Number(delay) || 0);
+      // As the browser reads it: `Infinity` is 0.
+      const ms = Math.max(0, Number(delay) | 0);
       const last = until;
       let due = time + ms;
       return original(() => {
@@ -148,8 +161,21 @@ const WATCHES: &str = r"function odWatches() {
   }";
 
 /// Marks the document that has loaded, and gives its URL.
-pub const MARK_HERE: &str = "((window[Symbol.for('od.here')] = true), location.href)";
-/// Whether the document is the one [`MARK_HERE`] marked.
+/// With `ran`, as [`ran`] gives it.
+pub fn mark_here() -> String {
+    format!(
+        "((window[Symbol.for('od.here')] = true), {{ url: location.href, ran: {} }})",
+        ran()
+    )
+}
+
+/// When, by the delays, the last timer was due that has run so far, in any
+/// frame ([`watch`]): a whole number of ms.
+pub fn ran() -> String {
+    format!("(() => {{\n{WATCHES}\nreturn Math.max(0, ...odWatches().map((w) => w.ran));\n}})()")
+}
+
+/// Whether the document is the one [`mark_here`] marked.
 pub const IS_HERE: &str = "window[Symbol.for('od.here')] === true";
 
 /// Waits, at most `budget`, until the page adds nothing more by itself: no
