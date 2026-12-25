@@ -92,7 +92,7 @@ impl<'a> Page<'a> {
                             reader.open.truncate(i);
                         }
                         let at = end.source_location().bytes();
-                        if at.end > at.start && end.name().eq_ignore_ascii_case(&tag) {
+                        if at.end > at.start && end.name() == tag {
                             reader.nodes[n].end = Some(at.end);
                         }
                         Ok(())
