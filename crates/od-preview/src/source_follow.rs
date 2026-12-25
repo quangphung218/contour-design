@@ -155,6 +155,10 @@ impl<'a> Page<'a> {
 /// What two elements have in common if they are one.
 type Sign<'a> = Option<(&'a str, &'a str)>;
 type SignOf = for<'a> fn(&'a Page<'_>, usize) -> Sign<'a>;
+/// A sign to pair children by, whether so many old and new ones that have it
+/// are enough to tell, and whether only one that went and one that came may be
+/// one.
+type Way = (SignOf, fn(usize, usize) -> bool, bool);
 
 fn by_od_id<'a>(page: &'a Page<'_>, n: usize) -> Sign<'a> {
     page.nodes[n].attribute("data-od-id").map(|id| (id, ""))
@@ -313,7 +317,7 @@ fn pair_children(
     }
     let one = |n: usize, m: usize| n == 1 && m == 1;
     let as_many = |n: usize, m: usize| n == m;
-    let ways: [(SignOf, fn(usize, usize) -> bool, bool); 5] = [
+    let ways: [Way; 5] = [
         // Which of those alike it is makes no difference while none went.
         (by_source, as_many, false),
         (by_text, one, true),
