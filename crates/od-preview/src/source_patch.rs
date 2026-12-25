@@ -98,22 +98,56 @@ impl From<lol_html::errors::RewritingError> for PatchError {
     }
 }
 
-/// Applies `edits` in order and returns the new source.
+/// Applies `edits` in order and returns the new source. New HTML and removals
+/// at the end of the list go together: each names its element, and the place
+/// of it, as in the page before the first edit.
 ///
 /// # Errors
 /// The first edit that cannot be placed exactly (see [`PatchError`]).
 pub fn apply_edits(html: &str, edits: &[SourceEdit]) -> Result<String, PatchError> {
+    try_edits(html, edits).map_err(|(_, e)| e)
+}
+
+/// [`apply_edits`], with the place in the list of the edit refused.
+///
+/// # Errors
+/// As [`apply_edits`].
+pub fn try_edits(html: &str, edits: &[SourceEdit]) -> Result<String, (usize, PatchError)> {
+    let whole = |edit: &SourceEdit| edit.outer_html.is_some() || edit.remove;
+    let last = edits.iter().rev().take_while(|e| whole(e)).count();
+    let (first, last) = edits.split_at(edits.len() - last);
     let mut out = html.to_owned();
     // The places are the ones the page had before these edits: they are
     // compared with that page, until an edit moves elements in it.
     let mut page = html.to_owned();
-    for edit in edits {
-        let next = apply_edit(&out, edit)?;
-        check_place(&page, edit)?;
-        if edit.outer_html.is_some() || edit.remove {
+    for (i, edit) in first.iter().enumerate() {
+        let at = |e| (i, e);
+        let next = apply_edit(&out, edit).map_err(at)?;
+        check_place(&page, edit).map_err(at)?;
+        if whole(edit) {
             page.clone_from(&next);
         }
         out = next;
+    }
+    // The last in the page goes first: it renames none of those before it.
+    let mut order = Vec::new();
+    for (i, edit) in last.iter().enumerate() {
+        let at = |e| (first.len() + i, e);
+        // What it reads as is told before where it is.
+        apply_edit(&page, edit).map_err(at)?;
+        check_place(&page, edit).map_err(at)?;
+        let target = locate(&page, &edit.selector).map_err(at)?;
+        let (start, end) = span(&page, &target.selector).map_err(at)?;
+        if order.iter().any(|&(s, e, _)| start < e && s < end) {
+            return Err(at(PatchError::InvalidEdit(
+                "two edits replace one part of the page",
+            )));
+        }
+        order.push((start, end, i));
+    }
+    order.sort_unstable_by_key(|&(start, ..)| std::cmp::Reverse(start));
+    for (.., i) in order {
+        out = apply_edit(&out, &last[i]).map_err(|e| (first.len() + i, e))?;
     }
     Ok(out)
 }
@@ -987,24 +1021,79 @@ fn declarations(style: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The properties that the shorthand `prop` sets on its sides, as far as the
+/// app writes both.
+fn sides(prop: &str) -> &'static [&'static str] {
+    match prop {
+        "padding" => &[
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ],
+        "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
+        "border-radius" => &[
+            "border-top-left-radius",
+            "border-top-right-radius",
+            "border-bottom-right-radius",
+            "border-bottom-left-radius",
+        ],
+        _ => &[],
+    }
+}
+
+/// Whether the declaration `short` also sets `prop`: `padding` sets
+/// `padding-top`, `background` sets `background-color`.
+fn covers(short: &str, prop: &str) -> bool {
+    sides(short).contains(&prop)
+        || (short == "background" && prop == "background-color")
+        || (short == "font"
+            && matches!(
+                prop,
+                "font-family" | "font-size" | "font-weight" | "line-height"
+            ))
+}
+
 /// The element's inline style with `edit.style` applied: set properties
-/// replace earlier ones in place (or go last), `None` removes them.
+/// replace earlier ones in place (or go last), `None` removes them. It reads
+/// as the page does once the same are set there: all sides set at once take
+/// the place of single ones, and one side set after all of them wins.
 fn merge_style(current: &str, edit: &SourceEdit) -> String {
     let mut decls = declarations(current);
     for (prop, value) in &edit.style {
         let key = prop.to_ascii_lowercase();
-        let at = decls.iter().position(|(p, _)| p.eq_ignore_ascii_case(&key));
-        match (value, at) {
-            (Some(v), Some(i)) => {
-                decls[i].1.clone_from(v);
+        let is = |p: &str, name: &str| p.eq_ignore_ascii_case(name);
+        let Some(value) = value else {
+            decls.retain(|(p, _)| !is(p, &key));
+            continue;
+        };
+        decls.retain(|(p, _)| !sides(&key).iter().any(|side| is(p, side)));
+        let over = |p: &str| covers(&p.to_ascii_lowercase(), &key);
+        let at = decls.iter().position(|(p, _)| is(p, &key));
+        let short = decls.iter().rposition(|(p, _)| over(p));
+        let mut value = value.clone();
+        // In the page a side set alone is out of its shorthand, and so of the
+        // priority that one has.
+        let strong = |v: &str| v.to_ascii_lowercase().ends_with("!important");
+        if let Some(i) = short
+            && strong(&decls[i].1)
+            && !strong(&value)
+        {
+            value.push_str(" !important");
+        }
+        match at.filter(|at| short.is_none_or(|short| short < *at)) {
+            Some(i) => {
+                decls[i].1 = value;
                 let mut n = 0;
                 decls.retain(|(p, _)| {
                     n += 1;
-                    n <= i + 1 || !p.eq_ignore_ascii_case(&key)
+                    n <= i + 1 || !is(p, &key)
                 });
             }
-            (Some(v), None) => decls.push((key, v.clone())),
-            (None, _) => decls.retain(|(p, _)| !p.eq_ignore_ascii_case(&key)),
+            None => {
+                decls.retain(|(p, _)| !is(p, &key));
+                decls.push((key, value));
+            }
         }
     }
     decls
@@ -1640,6 +1729,129 @@ mod tests {
         )
         .unwrap();
         assert!(cleared.contains("<h1 id=\"title\">"));
+    }
+
+    /// #696: one Save writes the HTML of several elements, beside styles. Each
+    /// is the one it was in the page before, and a refusal says which.
+    #[test]
+    fn the_html_of_several_elements_goes_in_one_write() {
+        let page = "<body><p>same</p><p>x</p><p>same</p><h1>T</h1></body>";
+        let p = |n: usize| format!("html > body:nth-of-type(1) > p:nth-of-type({n})");
+        let html = |n: usize, new: &str| SourceEdit {
+            selector: p(n),
+            expect_tag: Some("p".into()),
+            expect_text: Some(if n == 2 { "x" } else { "same" }.into()),
+            expect_place: Some(read_place(page, &p(n))),
+            outer_html: Some(new.into()),
+            ..SourceEdit::default()
+        };
+        // The first one is no `<p>` any more: the others keep their names. One
+        // like another, with a change on each side of it, is still known.
+        let edits = [
+            style_edit(
+                "html > body:nth-of-type(1) > h1:nth-of-type(1)",
+                &[("color", Some("red"))],
+            ),
+            html(1, "<h2>one</h2>"),
+            html(3, "<p>three</p>"),
+        ];
+        assert_eq!(
+            apply_edits(page, &edits).unwrap(),
+            "<body><h2>one</h2><p>x</p><p>three</p><h1 style=\"color: red\">T</h1></body>"
+        );
+        let refused = [html(1, "<h2>one</h2>"), html(3, "<p>a</p><p>b</p>")];
+        assert!(matches!(
+            try_edits(page, &refused),
+            Err((1, PatchError::InvalidHtml(_)))
+        ));
+        assert!(matches!(
+            try_edits(page, &[html(2, "<p>a</p>"), html(2, "<p>b</p>")]),
+            Err((1, PatchError::InvalidEdit(_)))
+        ));
+        assert!(matches!(
+            try_edits(
+                page,
+                &[
+                    style_edit("h1", &[("color", Some("red"))]),
+                    style_edit("h6", &[("color", Some("red"))])
+                ]
+            ),
+            Err((1, PatchError::NotFound(_)))
+        ));
+    }
+
+    /// #696: the space below a section, and the space on all sides of a box.
+    /// What is written reads as what the page shows.
+    #[test]
+    fn a_side_and_all_sides_are_written_as_the_page_reads_them() {
+        for (was, set, want) in [
+            // One side, over all of them, wherever it was.
+            (
+                "padding: 28px 0 72px",
+                ("padding-bottom", "40px"),
+                "padding: 28px 0 72px; padding-bottom: 40px",
+            ),
+            (
+                "padding-bottom: 5px; padding: 10px",
+                ("padding-bottom", "40px"),
+                "padding: 10px; padding-bottom: 40px",
+            ),
+            (
+                "padding: 10px !important",
+                ("padding-top", "4px"),
+                "padding: 10px !important; padding-top: 4px !important",
+            ),
+            (
+                "background: url(a.png)",
+                ("background-color", "red"),
+                "background: url(a.png); background-color: red",
+            ),
+            // All sides, over single ones.
+            (
+                "padding: 1px; padding-bottom: 72px; color: red",
+                ("padding", "20px"),
+                "padding: 20px; color: red",
+            ),
+            (
+                "border-top-left-radius: 3px",
+                ("border-radius", "8px"),
+                "border-radius: 8px",
+            ),
+            (
+                "margin-top: 3px",
+                ("padding", "8px"),
+                "margin-top: 3px; padding: 8px",
+            ),
+        ] {
+            let html = format!("<p style=\"{was}\">x</p>");
+            let out = apply_edits(&html, &[style_edit("p", &[(set.0, Some(set.1))])]).unwrap();
+            assert_eq!(out, format!("<p style=\"{want}\">x</p>"), "{was} + {set:?}");
+        }
+        // Both in one save: the side was set after all of them.
+        let both = style_edit(
+            "p",
+            &[("padding-bottom", Some("9px")), ("padding", Some("20px"))],
+        );
+        assert_eq!(
+            apply_edits("<p>x</p>", &[both]).unwrap(),
+            "<p style=\"padding: 20px; padding-bottom: 9px\">x</p>"
+        );
+    }
+
+    /// #696: a cell of a table whose source leaves `<tbody>` out. The bridge
+    /// names it by the source, so its path holds none either.
+    #[test]
+    fn a_cell_of_a_table_with_no_tbody_is_written() {
+        let page = "<body><table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table></body>";
+        let cell = "html > body:nth-of-type(1) > table:nth-of-type(1) > tr:nth-of-type(1) > td:nth-of-type(2)";
+        let mut edit = style_edit(cell, &[("background-color", Some("#ffeecc"))]);
+        edit.expect_tag = Some("td".into());
+        edit.expect_text = Some("b".into());
+        edit.expect_place = Some(read_place(page, cell));
+        assert_eq!(
+            apply_edits(page, &[edit]).unwrap(),
+            page.replace("<td>b", "<td style=\"background-color: #ffeecc\">b")
+        );
     }
 
     #[test]

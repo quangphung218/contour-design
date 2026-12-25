@@ -144,6 +144,29 @@ async fn a_change_started_on_an_older_page_is_not_written_to_a_twin() {
     assert!(old["place"].is_null() && old["text"] == "30 USD", "{old}");
 }
 
+/// #696: a Save of several elements that is refused writes none of them, and
+/// says which one was refused.
+#[tokio::test]
+async fn a_refused_write_says_which_of_its_edits() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let html = "<html><body><h1>Shop</h1><p>10 USD</p></body></html>";
+    write(&d, &project, "index.html", html).await;
+    let body = |price: &str| {
+        json!({"file": "index.html", "edits": [
+            {"selector": "h1", "style": {"color": "red"}, "expectText": "Shop"},
+            {"selector": "p", "style": {"color": "red"}, "expectText": price},
+        ]})
+    };
+    let path = format!("/api/projects/{project}/source-edits");
+    let (status, answer) = status_and_json(d.post(&path, &body("20 USD")).await).await;
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(answer["error"]["params"]["edit"], json!("1"), "{answer}");
+    assert_eq!(read(&d, &project, "index.html").await, html);
+    let (status, answer) = status_and_json(d.post(&path, &body("10 USD")).await).await;
+    assert_eq!(status, 200, "{answer}");
+}
+
 /// #692: an element a script of the page makes is refused with a code of
 /// its own, read or written; nothing else is taken for one.
 #[tokio::test]

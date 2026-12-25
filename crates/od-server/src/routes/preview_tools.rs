@@ -32,7 +32,7 @@ use od_export::Renderer;
 use od_preview::A11Y_JS;
 use od_preview::lint::{lint_artifact, render_for_agent};
 use od_preview::slide_order::{move_slide, moved_place, slide_count};
-use od_preview::source_patch::{PatchError, apply_edits, follow_places, is_made};
+use od_preview::source_patch::{PatchError, follow_places, is_made, try_edits};
 use od_store::Store;
 use std::collections::HashSet;
 use std::path::{Path as FsPath, PathBuf};
@@ -295,12 +295,13 @@ async fn source_edits(
             // Run again on the page an agent wrote meanwhile: only the last
             // run decides whether the page may be written.
             made.set(false);
-            let out = apply_edits(html, &req.edits).map_err(|e| {
+            let out = try_edits(html, &req.edits).map_err(|(at, e)| {
                 let there = was_there(&e, html, &req);
                 // A style or an attribute says what the source read then.
                 let shown = req.edits.iter().all(|e| e.text.is_some())
                     && req.page.as_deref() == Some(cas::tag_of(html.as_bytes()).as_str());
-                element_err(e, there, shown)
+                // Which of them, for a write of several elements.
+                element_err(e, there, shown).with("edit", at)
             })?;
             // Before the page is written, and the page only once they are
             // marked: an unmarked hold goes back to the draft at the next
