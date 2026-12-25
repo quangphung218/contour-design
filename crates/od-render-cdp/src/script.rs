@@ -472,7 +472,9 @@ pub fn frame_ready(require_timeline: bool) -> String {
   const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   // Every animation of the film, kept from when it is first seen: one that
   // is over and has fill `none` is no longer listed. `since`: the time of
-  // the film it began at, ms; `from`: its own time then.
+  // the film it began at, ms; `from`: its own time then, 0 but for one that
+  // runs backwards. What it has says nothing: a page that plays by itself
+  // until the export pauses it has moved it on already.
   const film = new Map();
   // The outermost `<svg>` elements of the page.
   let svgs = [];
@@ -482,15 +484,15 @@ pub fn frame_ready(require_timeline: bool) -> String {
   // Stops on the way left, two frames each: a page may start one short
   // animation after the other without end.
   let stops = 500;
-  const add = (a, since, own) => {
+  const add = (a, since) => {
     // One that follows the scroll position takes no time: a percentage, or
     // nothing on a page that does not scroll.
     if (film.has(a) || (a.timeline && typeof a.timeline.currentTime !== 'number')) return;
-    film.set(a, { since, from: own ? Math.max(0, a.currentTime || 0) : 0 });
+    film.set(a, { since, from: a.playbackRate < 0 ? Math.max(0, a.currentTime || 0) : 0 });
   };
-  const note = (since, own) => {
+  const note = (since) => {
     svgs = [];
-    for (const a of odAllAnimations(svgs)) add(a, since, own);
+    for (const a of odAllAnimations(svgs)) add(a, since);
     // Setting the time of a canceled one would start it again.
     for (const a of film.keys()) if (a.playState === 'idle') film.delete(a);
   };
@@ -530,12 +532,12 @@ pub fn frame_ready(require_timeline: bool) -> String {
       }));
   window.__odFrame = {
     // One of `HAND_OVER`.
-    add(a) { add(a, at, true); },
+    add(a) { add(a, at); },
     // Goes on to frame `i`; `false` at a stop on the way: call it again.
     async seek(i, fps) {
       if (inOrder === null) inOrder = startsMidway();
       // One the page has started since, in answer to what it was shown.
-      note(at, true);
+      note(at);
       for (let passed = 0; ; passed++) {
         const next = inOrder ? Math.min(last + 1, i) : i;
         const time = next * 1000 / fps;
@@ -545,7 +547,7 @@ pub fn frame_ready(require_timeline: bool) -> String {
           at = edge;
           place();
           await frame();
-          note(at, true);
+          note(at);
           return false;
         }
         if (passed === 60) return false;
@@ -558,7 +560,7 @@ pub fn frame_ready(require_timeline: bool) -> String {
         }
         // One that a timeline has just started. With frames skipped it is not
         // known when: it counts from 0 s.
-        note(inOrder ? at : 0, inOrder);
+        note(inOrder ? at : 0);
         place();
         if (next === i) break;
       }

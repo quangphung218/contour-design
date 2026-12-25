@@ -336,6 +336,41 @@ b.on { transform: translateX(600px); }
     renderer.close_browsers().await;
 }
 
+/// A page that plays its animations by itself, by the computer's clock, until
+/// the export pauses its timeline: the film begins at 0 s all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_that_played_by_itself_begins_at_its_start() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut target = common::write(
+        dir.path(),
+        "film.html",
+        r#"<!doctype html><style>
+body { margin: 0; }
+b { position: absolute; left: 0; width: 40px; height: 40px; background: #000; }
+</style><div data-composition-id="main" data-duration="2"><b id="box"></b></div>
+<script>
+const go = box.animate({ transform: ['none', 'translateX(600px)'] }, { duration: 2000, fill: 'both' });
+const began = performance.now() - 300;
+let playing = true;
+(function play() {
+  if (!playing) return;
+  go.currentTime = performance.now() - began;
+  requestAnimationFrame(play);
+})();
+window.__timelines = { main: { duration: () => 2, pause() { playing = false; }, seek() {} } };
+</script>"#,
+    );
+    (target.width, target.height) = (800, 600);
+    let shots = shots(&renderer, &target, 1).await;
+    let is: Vec<_> = shots.iter().map(|s| left_edge(s, 0)).collect();
+    let want: Vec<_> = (0..20).map(|i| Some(i * 30)).collect();
+    assert_eq!(is, want);
+    renderer.close_browsers().await;
+}
+
 /// Text that comes in letter by letter: a tab that begins after 300 starts
 /// and ends of animations gets there, though all of them together take longer
 /// than one step may.
