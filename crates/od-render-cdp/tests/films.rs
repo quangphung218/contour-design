@@ -145,6 +145,16 @@ first.onfinish = () => finish.animate(GO, 750);</script>"#,
         |t| t.min(750.0) / 1000.0 * 800.0,
     ),
     (
+        "SVG animate",
+        r#"<svg width="800" height="40" style="position:absolute;left:0;top:0"><rect width="40" height="40"><animate attributeName="x" from="0" to="600" dur="0.75s" fill="freeze"/></rect></svg>"#,
+        |t| t.min(750.0) / 1000.0 * 800.0,
+    ),
+    (
+        "SVG animate, one after another",
+        r#"<svg width="800" height="40" style="position:absolute;left:0;top:0"><rect width="40" height="40"><animate id="first" attributeName="x" from="0" to="600" dur="0.75s"/><animate attributeName="x" from="0" to="300" begin="first.end" dur="0.75s"/></rect></svg>"#,
+        |t| moving(t, 0.0, 750.0, 800.0) + moving(t, 750.0, 1500.0, 400.0),
+    ),
+    (
         "in a shadow root",
         r#"<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML =
 '<style>@keyframes go { to { transform: translateX(600px); } } b { position: absolute; left: 0; width: 40px; height: 40px; background: #000; animation: go .75s linear; }</style><b></b>';</script>"#,
@@ -179,11 +189,11 @@ addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame
   while (performance.now() < end);
 }})));
 </script></head><body>
-<div data-composition-id="main" data-duration="2" data-width="800" data-height="760">{rows}</div>
+<div data-composition-id="main" data-duration="2" data-width="800" data-height="840">{rows}</div>
 </body></html>"#
     );
     let mut target = common::write(dir, "film.html", &html);
-    (target.width, target.height) = (800, 760);
+    (target.width, target.height) = (800, 840);
     target
 }
 

@@ -34,8 +34,9 @@ pub enum Animations {
 /// animations are gathered from the document, every open shadow root and
 /// every frame whose document can be read, at any depth. Closed shadow
 /// roots cannot be reached, and animations a script draws itself frame by
-/// frame are not seen.
-const ALL_ANIMATIONS: &str = r"function odAllAnimations() {
+/// frame are not seen. With `svgs`, a list, it adds the outermost `<svg>`
+/// elements to it: each keeps the time of the `<animate>` elements in it.
+const ALL_ANIMATIONS: &str = r"function odAllAnimations(svgs) {
     const out = [];
     const seen = new Set();
     const visit = (root) => {
@@ -46,6 +47,7 @@ const ALL_ANIMATIONS: &str = r"function odAllAnimations() {
       try { els = root.querySelectorAll('*'); } catch (_) {}
       for (const el of els) {
         if (el.shadowRoot) visit(el.shadowRoot);
+        if (svgs && el.localName === 'svg' && !el.ownerSVGElement && el.setCurrentTime) svgs.push(el);
         if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
           try { visit(el.contentDocument); } catch (_) {}
         }
@@ -472,6 +474,8 @@ pub fn frame_ready(require_timeline: bool) -> String {
   // is over and has fill `none` is no longer listed. `since`: the time of
   // the film it began at, ms; `from`: its own time then.
   const film = new Map();
+  // The outermost `<svg>` elements of the page.
+  let svgs = [];
   // Where the film is, ms, and the last frame the timelines were sought to.
   let at = 0;
   let last = -1;
@@ -485,7 +489,8 @@ pub fn frame_ready(require_timeline: bool) -> String {
     film.set(a, { since, from: own ? Math.max(0, a.currentTime || 0) : 0 });
   };
   const note = (since, own) => {
-    for (const a of odAllAnimations()) add(a, since, own);
+    svgs = [];
+    for (const a of odAllAnimations(svgs)) add(a, since, own);
     // Setting the time of a canceled one would start it again.
     for (const a of film.keys()) if (a.playState === 'idle') film.delete(a);
   };
@@ -495,6 +500,7 @@ pub fn frame_ready(require_timeline: bool) -> String {
       // One that runs backwards shows nothing at the very end it starts from.
       a.currentTime = a.playbackRate < 0 ? own - 0.001 : own;
     }
+    for (const svg of svgs) svg.setCurrentTime(at / 1000);
   };
   // When, in the film, `a` begins after its delay, and when it is over.
   const edges = ([a, { since, from }]) => {

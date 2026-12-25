@@ -117,6 +117,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     Their clock stands still from before the page loads (`src/film.rs:FilmClock`), so an animation that nothing puts at
     the film's time stays at its start: none may be missed. `script::frame_ready` finds what `getAnimations()` lists,
     also in open shadow roots and frames; `FilmClock::hand_over` brings the rest (closed shadow roots, SVG `<use>`).
+    SVG `<animate>` (SMIL) stops with the same clock and is in neither: each `<svg>` gets the time.
     On the way to a frame `Session::show_frame` stops where an animation begins or ends, as the page may start the next
     one there; each stop is a step of its own. When a timeline may start CSS animations, no frame is skipped on the way.
     A new kind of animation needs a row in `ROWS` of the test.
