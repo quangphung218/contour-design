@@ -401,6 +401,16 @@ pub struct ElementPlace {
 }
 
 impl ElementPlace {
+    /// [`Self::own`] of an element whose source is `source`: FNV-1a, cut to
+    /// the 53 bits a JSON number keeps everywhere.
+    #[must_use]
+    pub fn hash(source: &str) -> u64 {
+        let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        hash >> 11
+    }
+
     /// Whether `was`, taken earlier, and `now`, read at the same path, are
     /// the same element as far as their places say. `None`: not known.
     /// An element that no other reads like is told by its tag and text.

@@ -322,14 +322,6 @@ pub fn read_element(
     })
 }
 
-/// FNV-1a of `source`, cut to the 53 bits a JSON number keeps everywhere.
-fn hash_of(source: &str) -> u64 {
-    let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    hash >> 11
-}
-
 /// Whether the source check takes text `a` for text `b`: the same, or the
 /// same start of a long one.
 fn reads_like(a: &str, b: &str) -> bool {
@@ -359,9 +351,9 @@ pub(crate) fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchEr
         .any(|el| el.start != start && reads_like(&el.text(), &text));
     Ok(ElementPlace {
         twin,
-        own: hash_of(&html[start..end]),
-        before: hash_of(&html[..start]),
-        after: hash_of(&html[end..]),
+        own: ElementPlace::hash(&html[start..end]),
+        before: ElementPlace::hash(&html[..start]),
+        after: ElementPlace::hash(&html[end..]),
     })
 }
 
@@ -549,12 +541,22 @@ pub(crate) fn named(selector: &str) -> bool {
 }
 
 /// The element `edit` was started on is the one its selector names now
-/// ([`ElementPlace`]). Every write goes through here.
+/// ([`ElementPlace`]). Every write goes through here. New HTML holds all that
+/// was in the element, so it is written only over the source it was made
+/// from, whatever tells the element: its text does not say that an image, an
+/// attribute or the end of a long text changed.
 fn check_place(html: &str, edit: &SourceEdit) -> Result<(), PatchError> {
-    if named(&edit.selector) {
+    let over = edit.expect_place.filter(|_| edit.outer_html.is_some());
+    if over.is_none() && named(&edit.selector) {
         return Ok(());
     }
     let now = place(html, &locate(html, &edit.selector)?)?;
+    if over.is_some_and(|was| was.own != now.own) {
+        return Err(PatchError::Moved);
+    }
+    if named(&edit.selector) {
+        return Ok(());
+    }
     // With no text to tell it by (a script changes it), its own source does.
     let own = edit.expect_text.is_some() || edit.expect_place.is_none_or(|was| was.own == now.own);
     if own && ElementPlace::same_element(edit.expect_place.as_ref(), Some(&now)) {
@@ -2466,6 +2468,68 @@ mod tests {
                 apply_edits(other, std::slice::from_ref(&edit)),
                 Err(PatchError::Moved)
             );
+        }
+    }
+
+    /// New HTML holds all that was in the element: it is written only over
+    /// the source it was made from. Alone, or with another one that reads
+    /// the same; by its path, or by its `data-od-id`.
+    #[test]
+    fn new_html_is_written_only_over_the_source_it_was_made_from() {
+        let long = "We pick our green tea by hand in the early morning and dry it slowly.";
+        assert!(long.chars().count() >= MIN_TEXT_PREFIX);
+        let card = |a: &str, b: &str| {
+            format!(r#"<div{a}><p>{long}</p><img src="cup.png"><b class="n">Fresh</b>{b}</div>"#)
+        };
+        for (id, twin) in [("", false), ("", true), (r#" data-od-id="c""#, false)] {
+            let page = |card: &str| {
+                let other = if twin {
+                    format!("{card}\n")
+                } else {
+                    String::new()
+                };
+                format!("<html><body>{card}\n{other}<p>End</p></body></html>")
+            };
+            let made_from = page(&card(id, ""));
+            let path = if id.is_empty() {
+                "html > body:nth-of-type(1) > div:nth-of-type(1)"
+            } else {
+                r#"[data-od-id="c"]"#
+            };
+            let el = read_element(&made_from, path, None, None, false).unwrap();
+            let place = el.place.unwrap();
+            assert_eq!(place.own, ElementPlace::hash(&el.outer_html));
+            assert_eq!(place.twin, twin);
+            let edit = SourceEdit {
+                selector: path.into(),
+                expect_tag: Some("div".into()),
+                expect_text: Some(el.text),
+                expect_place: Some(place),
+                outer_html: Some(card(r#" class="big""#, "")),
+                ..SourceEdit::default()
+            };
+            let write = |page: &str| apply_edits(page, std::slice::from_ref(&edit));
+            assert!(write(&made_from).unwrap().contains(r#"class="big""#));
+            for (from, to) in [
+                (r#"<img src="cup.png">"#, ""),
+                (r#"src="cup.png""#, r#"src="new.png""#),
+                (r#"class="n""#, r#"class="n big""#),
+                (r#"class="n""#, r#"class="n" style="color: red""#),
+                ("Fresh</b>", "Fresh, picked today</b>"),
+                ("slowly.</p>", "slowly. Come and taste it.</p>"),
+                ("<div", r#"<div title="x""#),
+            ] {
+                let now = made_from.replacen(from, to, 1);
+                assert_ne!(now, made_from);
+                let refused = matches!(
+                    write(&now),
+                    Err(PatchError::Moved | PatchError::TextMismatch { .. })
+                );
+                assert!(refused, "{id} {twin}: {to}");
+            }
+            // What is around it may change.
+            let around = made_from.replace("End", "The end");
+            assert!(write(&around).unwrap().contains(r#"class="big""#));
         }
     }
 }

@@ -3014,6 +3014,112 @@ Object.assign(CASES, {
     await s.has('<h1 id="title" class="big">Coffee house</h1>');
   },
 
+  /** HTML typed for an element, then anything in it changed: words added at
+   * the end of a long text, an image, other HTML in it, by the user or by an
+   * agent. The HTML holds what was there before, so Save does not write it.
+   * Alone, or with another card that reads the same (#721). */
+  async htmlover(s) {
+    const LONG = 'We pick our green tea by hand in the early morning and dry it slowly over a low fire for two days.';
+    const card = `<div class="card"><h2>Green tea</h2><p class="long">${LONG}</p><img src="logo.png" width="60" height="40" alt="Cup"><p class="leaf">Fresh leaf.</p></div>`;
+    const big = card.replace('"card"', '"card big"');
+    const typeHtml = async (selector, tag, html, at) => {
+      await s.frame.locator(selector).click(at ? { position: at } : {});
+      await s.picked(tag);
+      await until(async () => !(await s.id('manual-all').isDisabled()), 'the element read');
+      await s.view('html');
+      await until(async () => (await s.id('manual-html').inputValue()).startsWith(`<${tag}`), 'its HTML shown');
+      await s.id('manual-html').fill(html);
+      await s.all(false);
+    };
+    const typeCard = () => typeHtml('main .card', 'div', big, { x: 4, y: 4 });
+    const retext = async (selector, text) => {
+      await s.retype(selector);
+      await s.page.keyboard.press('ControlOrMeta+a');
+      await s.page.keyboard.type(text);
+      await s.page.keyboard.press('Enter');
+      await s.has(text);
+    };
+    const save = async () => {
+      const answer = s.page.waitForResponse((r) => /\/source-edits$/.test(r.url()));
+      await s.id('manual-save').click();
+      return (await answer).status();
+    };
+    const upload = async () => {
+      await s.pick('main img', 'img');
+      await s.id('manual-image-input').setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: PNG });
+      await until(async () => /<main>.*src="[^"]*new[^"]*\.png"/.test(s.file()) || s.file(), 'the image written');
+    };
+    const removeImage = async () => {
+      await s.pick('main img', 'img');
+      await s.id('manual-delete').click();
+      await until(async () => !/<main>.*<img.*<\/main>/.test(s.file()) || s.file(), 'the image deleted');
+    };
+    let first = true;
+    for (const twin of [false, true]) {
+      const page = PAGE.replace(/<div class="card">.*<\/div>/, `<main>${card}</main>${twin ? `\n<aside>${card}</aside>` : ''}`);
+      for (const [name, change] of [
+        ['words added to a long text', async () => {
+          await typeHtml('main .long', 'p', `<p class="long big">${LONG}</p>`);
+          await retext('main .long', `${LONG} Come and taste it.`);
+        }],
+        ['words added to the last text of it', async () => {
+          await typeCard();
+          await retext('main .leaf', 'Fresh leaf. Picked today.');
+        }],
+        ['its image deleted', async () => { await typeCard(); await removeImage(); }],
+        ['its image uploaded', async () => { await typeCard(); await upload(); }],
+        ['HTML of an image, and that image uploaded', async () => {
+          await typeHtml('main img', 'img', '<img src="logo.png" width="60" height="40" alt="Cup" class="big">');
+          await upload();
+        }],
+        ['HTML of one in it saved', async () => {
+          await typeHtml('main h2', 'h2', '<h2 title="tip">Green tea</h2>');
+          await typeHtml('main .card', 'div', card.replace('<h2>', '<h2 class="new">'), { x: 4, y: 4 });
+          assert.equal(await save(), 200);
+          await s.has('<h2 class="new">Green tea</h2>');
+        }],
+        ['an image put there by an agent', async () => {
+          await typeCard();
+          await s.pick('#link', 'a');
+          s.write('index.html', s.file().replace('logo.png', 'agent.png'));
+          await s.frame.locator('main img[src="agent.png"]').waitFor({ state: 'attached' });
+        }],
+      ]) {
+        const label = `${name}, ${twin ? 'two alike' : 'one'}`;
+        s.write('index.html', page);
+        await until(async () => (await s.frame.locator('main .card').count()) === 1 && (await s.frame.locator('aside').count()) === (twin ? 1 : 0), `${label}: the page`);
+        await s.settled();
+        if (first) await s.edit();
+        first = false;
+        await change();
+        await s.settled();
+        const left = s.file();
+        assert.notEqual(left, page, label);
+        for (const press of ['Save', 'Save again']) {
+          assert.equal(await save(), 409, `${label}, ${press}: the HTML was written: ${s.file()}`);
+          await s.id('manual-error').waitFor();
+          assert.equal(s.file(), left, `${label}, ${press}`);
+          assert.equal(await s.changes(), 1, `${label}, ${press}: the HTML is still a change`);
+        }
+        await s.id('manual-discard').click();
+        await until(async () => (await s.changes()) === 0, `${label}: discarded`);
+      }
+      // Undone, the source is what the HTML was made from: Save writes it.
+      s.write('index.html', page);
+      await s.frame.locator('main img[src="logo.png"]').waitFor({ state: 'attached' });
+      await s.settled();
+      await typeCard();
+      await removeImage();
+      await s.settled();
+      await s.id('manual-undo').click();
+      await until(async () => s.file() === page || s.file(), 'the delete undone');
+      await s.settled();
+      assert.equal(await save(), 200, `undone, twin=${twin}: refused`);
+      await until(async () => s.file() === page.replace(card, big) || s.file(), 'the HTML written');
+      await s.settled();
+    }
+  },
+
   /** The chat hidden: "Show chat" is on no part of the strip, nor on the bar
    * above the page. Out of the mode it is in its corner. */
   async showchat(s) {

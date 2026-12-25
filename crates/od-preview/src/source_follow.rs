@@ -855,6 +855,28 @@ mod tests {
         }
     }
 
+    /// A name that ends with what a script did is the page's own: it goes on
+    /// as it is, and only while it still names that element.
+    #[test]
+    fn a_name_of_a_script_goes_on_as_it_is_or_nowhere() {
+        let page = "<html><body><p>One</p><p>Two</p><p>Three</p></body></html>";
+        let at = format!("{BODY} > p:nth-of-type(2)");
+        let remade = format!("{at}:not([data-od-remade])");
+        let second = HeldPlace {
+            selector: remade.clone(),
+            ..held(page, &at)
+        };
+        for (gone, now) in [(3, Some(&remade)), (1, None)] {
+            let edits = [typed(&format!("p:nth-of-type({gone})"), None)];
+            let after = apply_edits(page, &edits).unwrap();
+            let followed = follow_places(page, &after, &edits, std::slice::from_ref(&second));
+            let name = followed
+                .first()
+                .map(|f| &f.named.as_ref().unwrap().selector);
+            assert_eq!(name, now, "the paragraph {gone} went");
+        }
+    }
+
     /// The names of the bridge: from the nearest `data-od-id`, and what it
     /// sends of a long text.
     #[test]

@@ -761,7 +761,7 @@ impl Manual {
         let typed = self.drafts();
         let drafts = self.book.try_update_value(|book| {
             let drafts = book.read(&typed, &el, keep);
-            book.agreed();
+            book.agreed(&el);
             drafts
         });
         if let Some(drafts) = drafts {
@@ -1492,6 +1492,7 @@ impl StudioCtx {
                 e.edit.expect_place = place;
             }
         }
+        // What its own source was stays: HTML is made from it.
         for e in &mut batch.whole {
             let own = |place: Option<ElementPlace>| place.map(|p| p.own);
             if let Some((_, place)) = m.expects(file, shown, &e.el)

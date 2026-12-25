@@ -1,1 +1,1 @@
-- Keep a text typed in the page when you save HTML typed before it in Edit (#718).
+- Keep the texts and images you change in the page when you save HTML typed before that in Edit (#718).
