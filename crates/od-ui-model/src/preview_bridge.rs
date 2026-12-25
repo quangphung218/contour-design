@@ -122,6 +122,10 @@ pub struct Inspected {
     /// Which one it is, when others on the page read the same.
     #[serde(default)]
     pub alike: Option<Alike>,
+    /// Read again once the pointer had left the page: no `:hover` in it, and
+    /// nothing else that the user did.
+    #[serde(default)]
+    pub rest: bool,
 }
 
 /// The contrast of a text (WCAG), and the least that its size needs.

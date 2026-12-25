@@ -209,6 +209,15 @@ pub(super) fn ask_for_element(file: &str, i: &Inspected) -> String {
     with_which(i.alike.as_ref(), &request)
 }
 
+/// The colours that the element `i` had with nothing tried.
+fn first_colors(i: &Inspected) -> BTreeMap<String, String> {
+    let had = |(prop, value): (&String, &String)| {
+        let before = i.before.get(prop).unwrap_or(value);
+        (prop.clone(), before.clone())
+    };
+    i.exact.iter().map(had).collect()
+}
+
 /// The colours to choose from for the element picked, as they were read when
 /// it was: their order stays while it is picked.
 #[derive(Clone, PartialEq)]
@@ -559,6 +568,23 @@ impl Manual {
         }
     }
 
+    /// `shown` was read with the pointer out of the page: the colours it had
+    /// are not those of its `:hover`.
+    pub(super) fn colors_at_rest(self, shown: &Inspected) {
+        if !self.in_fields(true, &shown.el) {
+            return;
+        }
+        let first = first_colors(shown);
+        let known = |c: &Option<Palette>| c.as_ref().is_some_and(|c| c.first != first);
+        if self.colors.with_untracked(known) {
+            self.colors.update(|c| {
+                if let Some(c) = c {
+                    c.first = first;
+                }
+            });
+        }
+    }
+
     /// The page told its colours for the element picked, which is `shown`.
     pub(super) fn colors_read(self, page: &PageColors, shown: Option<&Inspected>) {
         if !self.in_fields(true, &page.el) {
@@ -573,13 +599,7 @@ impl Manual {
         }
         let first = was.map(|w| w.first).unwrap_or_else(|| {
             let shown = shown.filter(|i| i.el == page.el);
-            shown.map_or_else(BTreeMap::new, |i| {
-                let had = |(prop, value): (&String, &String)| {
-                    let before = i.before.get(prop).unwrap_or(value);
-                    (prop.clone(), before.clone())
-                };
-                i.exact.iter().map(had).collect()
-            })
+            shown.map_or_else(BTreeMap::new, first_colors)
         });
         self.colors.set(Some(Palette {
             page: page.clone(),

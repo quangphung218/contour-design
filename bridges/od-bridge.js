@@ -3245,7 +3245,9 @@
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
   // `again`: after a change the host asked for.
-  function inspectResult(selector, key, text, again) {
+  // `rest`: the pointer has left the page, so that no `:hover` of it is told.
+  function inspectResult(selector, key, text, again, rest) {
+    clickless = null;
     var el = findEdited(selector);
     if (el && text != null && !holdsMatch(el, text)) el = null;
     // Read once for an element: a style tried comes back here at each key.
@@ -3295,8 +3297,50 @@
       kept: Object.keys(own).filter(function (p) { return own[p].kept; }),
       mobile: smallScreenProps(el),
       facts: factsOf(el),
-      alike: near
+      alike: near,
+      rest: !!rest
     });
+  }
+
+  // The pointer is on an element as it is picked, so what was read may be its
+  // `:hover`. Once the pointer has left the page and the transitions are over,
+  // it is read again, and so is what was there before a style set meanwhile.
+  var pointerIn = false;
+  var REST_WAIT_MS = 50;
+  var REST_WAITS = 80;
+
+  function onPointer(e) {
+    var left = e.type === 'mouseout';
+    if (left && e.relatedTarget) return;
+    var was = pointerIn;
+    pointerIn = !left;
+    if (left && was) later(function () { readAtRest(REST_WAITS); }, REST_WAIT_MS);
+  }
+  document.addEventListener('mousemove', onPointer, { capture: true, passive: true });
+  document.addEventListener('mouseout', onPointer, { capture: true, passive: true });
+
+  function changesColour(el) {
+    for (; el; el = el.parentElement) {
+      if (el.getAnimations && el.getAnimations().some(function (a) { return 'transitionProperty' in a && a.playState === 'running'; })) return true;
+    }
+    return false;
+  }
+
+  function readAtRest(waits) {
+    var at = inspectedAt;
+    if (pointerIn || !editMode || !at || !at.el || !at.el.isConnected) return;
+    if (waits && changesColour(at.el)) {
+      later(function () { readAtRest(waits - 1); }, REST_WAIT_MS);
+      return;
+    }
+    var own = overrides[at.key] && overrides[at.key].props;
+    if (own && Object.keys(own).some(function (p) { return own[p].hovered; })) {
+      var again = Object.keys(own).map(function (p) { return [p, own[p].value]; });
+      var selector = overrides[at.key].selector;
+      resetOverride(at.key, null, selector);
+      again.forEach(function (o) { setOverride(selector, at.key, o[0], o[1]); });
+    }
+    inspectResult(at.selector, at.key, null, true, true);
   }
 
   // Longest gradient told to the host, which draws it: a longer one is cut,
@@ -3313,27 +3357,73 @@
     return [0, 1, 2].map(function (i) { return top[i] * a + under[i] * (1 - a); }).concat(255);
   }
 
+  // What the page paints that no press lands on (`pointer-events: none`), so
+  // that `elementsFromPoint` leaves it out. Read once for a result.
+  var clickless = null;
+  function clicklessPaint() {
+    if (clickless) return clickless;
+    clickless = [];
+    var all = document.body ? document.body.getElementsByTagName('*') : [];
+    for (var i = 0; i < all.length && i < MAX_COLOR_ELEMENTS; i++) {
+      var cs = getComputedStyle(all[i]);
+      if (cs.pointerEvents !== 'none' || cs.visibility === 'hidden' || all[i].closest('[data-od-bridge-ui]')) continue;
+      if (isPicture(all[i]) || paints(cs)) clickless.push(all[i]);
+    }
+    return clickless;
+  }
+
+  function isPicture(el) {
+    return /^(IMG|PICTURE|VIDEO|CANVAS|IFRAME|SVG|OBJECT|EMBED)$/i.test(el.tagName) || !!el.ownerSVGElement;
+  }
+
+  // Whether `cs` has a background, or one that is not known.
+  function paints(cs) {
+    var c = rgbaOf(cs.backgroundColor);
+    return cs.backgroundImage !== 'none' || !c || c[3] > 0;
+  }
+
+  // How much of `el` its own opacity and that around it let be seen.
+  function opacityOf(el) {
+    var all = 1;
+    for (; el; el = el.parentElement) all *= parseFloat(getComputedStyle(el).opacity);
+    return all;
+  }
+
   // The colour behind the text of `el`; null when a picture or a gradient is
   // there, or it is not known.
   function behind(el) {
     var r = el.getBoundingClientRect();
-    var stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    var x = r.left + r.width / 2;
+    var y = r.top + r.height / 2;
+    var stack = document.elementsFromPoint(x, y);
     var at = stack.indexOf(el);
     var under = at === -1 ? [] : stack.slice(at);
     if (at === -1) for (var n = el; n; n = n.parentElement) under.push(n);
+    var unseen = clicklessPaint().some(function (o) {
+      if (o === el || (at === -1 && o.contains(el))) return false;
+      var b = o.getBoundingClientRect();
+      return b.left <= x && x <= b.right && b.top <= y && y <= b.bottom;
+    });
+    if (unseen) return null;
+    // The background of the page fills the window, also where its box is not.
+    var root = document.documentElement;
+    var canvas = paints(getComputedStyle(root)) || !document.body ? root : document.body;
+    under = under.filter(function (o) { return o !== canvas; }).concat(canvas);
     var seen = [];
     for (var i = 0; i < under.length; i++) {
-      if (/^(IMG|PICTURE|VIDEO|CANVAS|IFRAME|SVG|OBJECT|EMBED)$/i.test(under[i].tagName) || under[i].ownerSVGElement) return null;
+      if (isPicture(under[i])) return null;
       var cs = getComputedStyle(under[i]);
       if (cs.backgroundImage !== 'none') return null;
       var c = rgbaOf(cs.backgroundColor);
       if (!c) return null;
-      if (c[3]) seen.push(c);
+      if (!c[3]) continue;
+      if (opacityOf(under[i]) < 1) return null;
+      seen.push(c);
       if (c[3] === 255) break;
     }
     var base = seen.length && seen[seen.length - 1][3] === 255 ? seen.pop() : null;
     // The window's own: white, but for a page that says it can be dark.
-    if (!base && /dark/.test(getComputedStyle(document.documentElement).colorScheme || '')) return null;
+    if (!base && /dark/.test(getComputedStyle(root).colorScheme || '')) return null;
     return seen.reverse().reduce(function (all, c) { return over(c, all); }, base || [255, 255, 255, 255]);
   }
 
@@ -3343,8 +3433,10 @@
   function contrastOf(el, cs) {
     if (!hasOwnText(el) || /text/.test(cs.backgroundClip || cs.webkitBackgroundClip || '')) return null;
     var text = rgbaOf(cs.color);
-    var under = text && behind(el);
+    var seen = text ? opacityOf(el) : 0;
+    var under = seen > 0 && behind(el);
     if (!under) return null;
+    text = text.slice(0, 3).concat(text[3] * seen);
     var light = function (c) {
       var part = [0, 1, 2].map(function (i) {
         var v = c[i] / 255;
@@ -3479,13 +3571,14 @@
       // The variables may be in a style sheet in a file, on its way.
       eachRule(function () {});
       if (!filesRead) tellColors();
-      else later(function () { if (colorsFor === ask) tellColors(); }, COLOR_FILE_WAIT_MS);
+      else later(function () { if (colorsFor === ask) tellColors(true); }, COLOR_FILE_WAIT_MS);
     });
   }
 
-  function tellColors() {
+  // `early`: a style sheet is still on its way; told once more when it came.
+  function tellColors(early) {
     var ask = colorsFor;
-    colorsFor = null;
+    if (!early) colorsFor = null;
     if (!ask) return;
     // Gone since: still answered, as the host waits for it with its "+".
     var el = findEdited(ask.selector);
@@ -3657,6 +3750,7 @@
     var kept = overrides[key] || (overrides[key] = { props: Object.create(null), background: null });
     kept.selector = selector;
     var own = kept.props;
+    var hovered = own[prop] ? own[prop].hovered : pointerIn;
     var from = own[prop] ? own[prop].from : valueBefore(el, prop, own);
     var was = own[prop] && own[prop].was;
     if (!was && BACKGROUND.indexOf(prop) !== -1) {
@@ -3671,7 +3765,7 @@
     }
     // Last, as it is set now.
     delete own[prop];
-    own[prop] = { was: was, from: from, value: String(value), kept: false };
+    own[prop] = { was: was, from: from, value: String(value), kept: false, hovered: hovered };
     (SIDES[prop] || []).forEach(function (p) { delete own[p]; });
     touch(el, 'style', function () { applyOverride(el, prop, own[prop]); });
     redrawOutlines();

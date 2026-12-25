@@ -603,6 +603,12 @@ fn note(
     let force = move |ev: web_sys::MouseEvent| {
         let el = el.get_value();
         let mut first = props[0];
+        // A background goes with its gradient or picture, as in `put_back`.
+        let props = if props.contains(&strip::BACKGROUND[0]) {
+            &strip::BACKGROUND
+        } else {
+            props
+        };
         for prop in props.iter().rev() {
             if let Some(o) = untrack(|| tried(ctx, &el, prop)).filter(|o| o.unfollowed) {
                 ctx.set_override(&el, prop, &format!("{} !important", o.value));

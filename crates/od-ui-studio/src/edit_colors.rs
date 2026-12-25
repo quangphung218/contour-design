@@ -9,6 +9,7 @@ use super::focus::{group_keys, roving};
 use super::icons::{Glyph, icon};
 use super::menu_scrim::MenuFocus;
 use super::studio::StudioCtx;
+use super::tasks::live;
 use crate::element_name::ElementName;
 use crate::i18n::{T, rebrand, t};
 use crate::page_colors::{self, DesignColors, Named, Row, Swatch};
@@ -240,8 +241,10 @@ pub(super) fn color_field(
         let el = el.get_value();
         let had = untrack(|| color_before(ctx, &el, prop));
         refused.set(false);
-        // The one it had: no change.
-        if had.as_ref() == Some(&s.value) && image.with_untracked(Option::is_none) {
+        // The one it had: no change. With nothing tried, what the page shows may
+        // be its `:hover`, so the colour is set.
+        let changed = untrack(|| props.iter().any(|p| tried(ctx, &el, p).is_some()));
+        if changed && had.as_ref() == Some(&s.value) && image.with_untracked(Option::is_none) {
             put_back(ctx, &el, props);
         } else {
             refused.set(!try_value(ctx, &el, props, &s.css()));
@@ -318,7 +321,7 @@ pub(super) fn color_field(
                 on:keydown=move |ev| group_keys(&ev, false)>
                 {more.into_iter().enumerate().map(|(i, s)| radio(
                     name_of(ctx, &s),
-                    "manual-more-color".to_owned(),
+                    "manual-other-color".to_owned(),
                     chip(Some(&s.value), None),
                     Signal::derive(|| false),
                     Signal::derive(move || i == 0),
@@ -342,14 +345,23 @@ pub(super) fn color_field(
         })
     });
     view! {
-        <div class="strip-colors" node_ref=wrap>
+        <div class="strip-colors" node_ref=wrap on:focusout=live(move |ev: web_sys::FocusEvent| {
+            // To another control: Tab from the last field, say. A press closes
+            // it too, and tries what is typed (`close_and_keep`).
+            let to = ev.related_target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+            if open.get_untracked()
+                && to.is_some_and(|to| wrap.get_untracked().is_some_and(|w| !w.contains(Some(&to))))
+            {
+                open.set(false);
+            }
+        })>
             <div class="strip-swatches" role="radiogroup" aria-label=t(label) data-testid=format!("manual-colors-{prop}")
                 on:keydown=move |ev| group_keys(&ev, true)>
                 {none}
                 {present}
                 {swatches}
             </div>
-            <button class="strip-swatch strip-more" class:waiting=waiting aria-label=t(T::EditMoreColours) data-tip=t(T::EditMoreColours) aria-haspopup="dialog"
+            <button class="strip-swatch strip-more" class:waiting=waiting tabindex="0" aria-label=t(T::EditMoreColours) data-tip=t(T::EditMoreColours) aria-haspopup="dialog"
                 aria-expanded=move || open.get().to_string() data-testid=format!("manual-more-{prop}")
                 on:click=move |ev| {
                     // WebKit gives a button no focus at a press: Esc would

@@ -1170,9 +1170,11 @@ fn same_inspected(a: &Inspected, b: &Inspected) -> bool {
     !a.el.renamed(&b.el)
         && Inspected {
             key: None,
+            rest: false,
             ..a.clone()
         } == Inspected {
             key: None,
+            rest: false,
             ..b.clone()
         }
 }
@@ -1856,6 +1858,9 @@ impl StudioCtx {
         match msg {
             BridgeMsg::InspectResult(i) => {
                 if keyed(i.key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    if i.rest {
+                        tools.manual.colors_at_rest(i);
+                    }
                     let unchanged = tools
                         .inspected
                         .with_untracked(|was| was.as_ref().is_some_and(|w| same_inspected(w, i)));
@@ -1866,7 +1871,7 @@ impl StudioCtx {
                         let same = o.el == i.el && i.overrides.get(&o.prop) == Some(&o.value);
                         same.then(|| i.kept.contains(&o.prop))
                     });
-                    if tools.tool.get_untracked() == Some(Tool::Edit) {
+                    if tools.tool.get_untracked() == Some(Tool::Edit) && !i.rest {
                         self.manual_inspected(i);
                     }
                 }
