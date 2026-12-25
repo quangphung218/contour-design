@@ -9,13 +9,14 @@
 
 use super::api;
 use super::bridge;
+use super::edit_preview::Preview;
 use super::preview_tools::{drop_sent, rewritten, stepped_overrides, style_edits};
 use super::studio::StudioCtx;
 use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
 use crate::manual_model::{self as mm, History, Step};
 use crate::page_colors::{self, DesignColors, Swatch};
-use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override, PageColors};
+use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override, PageColors, PageSizes};
 use crate::strip;
 use leptos::prelude::*;
 use od_contracts::{
@@ -228,6 +229,15 @@ pub struct Palette {
     pub first: BTreeMap<String, String>,
 }
 
+/// The sizes of the page as they were read when the element was picked: the
+/// marks of a ruler stay where they are while it is.
+#[derive(Clone, PartialEq)]
+pub struct Sizes {
+    pub page: PageSizes,
+    /// What the element had, by property.
+    pub first: BTreeMap<String, String>,
+}
+
 /// The edit panel's state, kept in [`super::preview_tools::Tools`].
 #[derive(Clone, Copy)]
 pub struct Manual {
@@ -236,6 +246,14 @@ pub struct Manual {
     pub fonts: RwSignal<Vec<String>>,
     /// None until the page answered for the element picked.
     pub colors: RwSignal<Option<Palette>>,
+    /// The element picked was read with the pointer out of the page: what it
+    /// has is not of its `:hover`.
+    pub at_rest: StoredValue<bool>,
+    /// The sizes of the page, for the rulers. None until it answered for the
+    /// element picked.
+    pub sizes: RwSignal<Option<Sizes>>,
+    /// What the page shows and has not.
+    pub preview: Preview,
     /// The colours of the project's design system.
     pub design: RwSignal<Option<DesignColors>>,
     pub selected: RwSignal<Option<ElementName>>,
@@ -323,6 +341,9 @@ impl Manual {
             layers: RwSignal::new(Vec::new()),
             fonts: RwSignal::new(Vec::new()),
             colors: RwSignal::new(None),
+            at_rest: StoredValue::new(false),
+            sizes: RwSignal::new(None),
+            preview: Preview::new(),
             design: RwSignal::new(None),
             selected: RwSignal::new(None),
             element: RwSignal::new(None),
@@ -382,9 +403,12 @@ impl Manual {
                 elements.push(kept);
             });
         }
+        self.preview.end();
         // Its element, if its read answers now, is not the next one's.
         self.read_seq.update_value(|n| *n = n.wrapping_add(1));
         self.colors.set(None);
+        self.sizes.set(None);
+        self.at_rest.set_value(false);
         self.selected.set(None);
         self.typed.set(None);
         self.found_text.set_value(None);
@@ -568,12 +592,32 @@ impl Manual {
         }
     }
 
+    /// The page told its sizes for the element picked, which is `shown`. Once:
+    /// a mark must not move away from under a press.
+    pub(super) fn sizes_read(self, page: &PageSizes, shown: Option<&Inspected>) {
+        if !self.in_fields(true, &page.el) || self.sizes.with_untracked(Option::is_some) {
+            return;
+        }
+        let first = shown.filter(|i| i.el == page.el).map(|i| {
+            let had = |(prop, value): (&String, &String)| {
+                let before = i.before.get(prop).unwrap_or(value);
+                (prop.clone(), strip::rounded(before))
+            };
+            i.styles.iter().map(had).collect()
+        });
+        self.sizes.set(Some(Sizes {
+            page: page.clone(),
+            first: first.unwrap_or_default(),
+        }));
+    }
+
     /// `shown` was read with the pointer out of the page: the colours it had
     /// are not those of its `:hover`.
     pub(super) fn colors_at_rest(self, shown: &Inspected) {
         if !self.in_fields(true, &shown.el) {
             return;
         }
+        self.at_rest.set_value(true);
         let first = first_colors(shown);
         let known = |c: &Option<Palette>| c.as_ref().is_some_and(|c| c.first != first);
         if self.colors.with_untracked(known) {
@@ -1120,11 +1164,15 @@ impl StudioCtx {
         bridge::post_main(&pb::mark(None, false));
     }
 
-    /// Esc in edit mode, one step back: "All properties" closes, then no
+    /// Esc in edit mode, one step back: a preview ends, "All properties" closes, then no
     /// element is picked, then out of the mode. (Esc in a text being typed ends
     /// the typing, in the bridge.) `in_page`: the key was pressed in the page.
     pub(super) fn edit_back(self, in_page: bool) {
         let m = self.tools.manual;
+        // Pressed in the page, the strip did not see it.
+        if m.preview.end() {
+            return;
+        }
         if m.all_open.get_untracked() {
             m.all_open.set(false);
             if !in_page {
@@ -1179,6 +1227,7 @@ impl StudioCtx {
     /// the element left is kept; the same one picked again keeps its fields.
     pub(super) fn manual_select(self, el: &ElementName, scroll: bool) {
         let m = self.tools.manual;
+        m.preview.end();
         if m.in_fields(true, el) {
             m.found_text.set_value(None);
             m.name_again(el);
@@ -1558,6 +1607,7 @@ impl StudioCtx {
     /// takes them all back. What it writes is what there is at the press.
     pub(super) fn manual_save(self) {
         let m = self.tools.manual;
+        m.preview.end();
         let Some(file) = self.active_untracked() else {
             return;
         };
@@ -1618,6 +1668,7 @@ impl StudioCtx {
     /// Discard: every change of the shown file that is not written goes.
     pub(super) fn manual_discard(self) {
         let m = self.tools.manual;
+        m.preview.end();
         self.reset_all_overrides();
         if let Some(file) = self.active_untracked() {
             m.change_kept(&file, |k| k.elements.clear());
@@ -1667,6 +1718,7 @@ impl StudioCtx {
 
     pub(super) fn manual_delete(self) {
         let m = self.tools.manual;
+        m.preview.end();
         let (Some(file), Some(mut edit)) = (self.active_untracked(), self.manual_target()) else {
             return;
         };
@@ -1692,6 +1744,7 @@ impl StudioCtx {
     /// [`Self::manual_history`] of `file`, the one shown at the press.
     pub(super) fn history_of(self, file: String, undo: bool) {
         let m = self.tools.manual;
+        m.preview.end();
         if m.busy.get_untracked() {
             return;
         }

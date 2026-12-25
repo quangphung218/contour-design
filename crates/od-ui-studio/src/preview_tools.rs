@@ -687,6 +687,7 @@ impl Tools {
         let part = || (js_sys::Math::random() * f64::from(u32::MAX)) as u32;
         let kid = format!("load-{:08x}{:08x}{:08x}", part(), part(), part());
         self.frame_kid.set_value(kid.clone());
+        self.manual.preview.end();
         self.left.set_value(self.take_load());
         self.claimed.set_value(Claimed::default());
         self.edit_key.set_value(None);
@@ -1139,7 +1140,7 @@ fn drop_skipped(overrides: &mut Vec<Override>, skipped: &[pb::Skipped]) -> usize
 }
 
 /// Whether the browser takes `value` for the property `prop`.
-fn css_takes(prop: &str, value: &str) -> bool {
+pub(super) fn css_takes(prop: &str, value: &str) -> bool {
     use wasm_bindgen::{JsCast, JsValue};
     let supports = || {
         let css = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("CSS")).ok()?;
@@ -1880,6 +1881,12 @@ impl StudioCtx {
                 if keyed(c.key.as_deref(), tools.edit_key.get_value().as_deref()) {
                     let shown = tools.inspected.get_untracked();
                     tools.manual.colors_read(c, shown.as_ref());
+                }
+            }
+            BridgeMsg::PageSizes(s) => {
+                if keyed(s.key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    let shown = tools.inspected.get_untracked();
+                    tools.manual.sizes_read(s, shown.as_ref());
                 }
             }
             BridgeMsg::A11yResult(res) => {

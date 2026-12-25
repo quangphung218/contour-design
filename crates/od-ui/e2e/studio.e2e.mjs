@@ -1145,9 +1145,9 @@ try {
   await page.getByTestId('manual-style-color').press('Enter');
   await until(async () => (await css(title, 'color')) === 'rgb(10, 125, 59)', 'inspect color');
   const sizeBefore = await css(title, 'font-size');
-  await page.getByTestId('manual-style-font-size').fill('48px');
-  await page.getByTestId('manual-style-font-size').press('Tab');
-  await until(async () => (await css(title, 'font-size')) === '48px', 'inspect font size');
+  await page.getByTestId('manual-ruler-font-size').focus();
+  await page.keyboard.press('Home');
+  await until(async () => (await css(title, 'font-size')) === '12px', 'inspect font size');
   await page.getByTestId('manual-all').click();
   await page.getByTestId('manual-style-reset-font-size').click();
   await until(async () => (await css(title, 'font-size')) === sizeBefore, 'font size reset');

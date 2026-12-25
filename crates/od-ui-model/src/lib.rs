@@ -28,6 +28,7 @@ pub mod page_colors;
 pub mod preview_bridge;
 pub mod project_panel;
 pub mod question_form;
+pub mod ruler;
 pub mod schedule;
 pub mod scroll_follow;
 pub mod settings;

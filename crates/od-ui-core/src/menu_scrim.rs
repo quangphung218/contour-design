@@ -59,11 +59,23 @@ pub fn close_on_escape(
     on_close: Callback<()>,
     scope: impl Fn() -> Option<web_sys::Element> + 'static,
 ) {
+    capture_escape(move || {
+        let ours = on_top(scope());
+        if ours {
+            on_close.run(());
+        }
+        ours
+    });
+}
+
+/// While the calling component is mounted, `run` sees each Esc before the page
+/// does, and before the layers that mount later; `true`: it was for it, and
+/// nothing else sees that key.
+pub fn capture_escape(run: impl Fn() -> bool + 'static) {
     type KeyCallback = wasm_bindgen::closure::Closure<dyn FnMut(web_sys::KeyboardEvent)>;
     let key = KeyCallback::new(move |e: web_sys::KeyboardEvent| {
-        if e.key() == "Escape" && on_top(scope()) {
+        if e.key() == "Escape" && !e.is_composing() && run() {
             e.stop_immediate_propagation();
-            on_close.run(());
         }
     });
     if let Some(w) = web_sys::window() {

@@ -80,14 +80,13 @@ test('DL-01', 'HTML and attributes typed for one element: the HTML is saved firs
 
 test('DL-02', 'A style and HTML typed for one element: both are written, none is lost', async ({ d, newPage }) => {
   const { page, panel, id } = await editLead(newPage, d);
-  await panel.getByTestId('manual-style-font-size').fill('30px');
-  await panel.getByTestId('manual-style-font-size').press('Enter');
+  await panel.getByTestId('manual-ruler-font-size').press('Home');
   await panel.getByTestId('manual-html').fill(LEAD.replace('daily', 'every day'));
   await saveEdit(panel);
   await until(async () => (await raw(d, id, 'page.html')).includes('Fresh leaves every day.'), 'HTML written');
   await until(async () => (await page.getByTestId('manual-save').getAttribute('data-count')) === '1', 'the style left to save');
   await saveEdit(panel);
-  await until(async () => /font-size: 30px[^>]*>Fresh leaves every day/.test(await raw(d, id, 'page.html')), 'style written');
+  await until(async () => /font-size: 12px[^>]*>Fresh leaves every day/.test(await raw(d, id, 'page.html')), 'style written');
 });
 
 test('DL-03', 'Typing while an Apply is still saving keeps what was typed', async ({ d, newPage }) => {

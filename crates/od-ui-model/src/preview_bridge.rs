@@ -174,6 +174,33 @@ pub struct ColorUse {
     pub other: u32,
 }
 
+/// The sizes of the page (`od:page-sizes`), for the marks of the rulers.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct PageSizes {
+    /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub el: ElementName,
+    #[serde(default)]
+    pub deck: bool,
+    /// By property.
+    #[serde(default)]
+    pub sizes: BTreeMap<String, Vec<SizeUse>>,
+}
+
+/// A size, in pixels, that the page uses.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SizeUse {
+    pub value: f64,
+    /// How often, on the open slide of a deck.
+    #[serde(default)]
+    pub open: u32,
+    /// How often elsewhere.
+    #[serde(default)]
+    pub other: u32,
+}
+
 /// What tells the kind of an element that its tag does not say (#696).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -441,6 +468,8 @@ pub enum BridgeMsg {
     InspectResult(Inspected),
     #[serde(rename = "od:page-colors")]
     PageColors(PageColors),
+    #[serde(rename = "od:page-sizes")]
+    PageSizes(PageSizes),
     #[serde(rename = "od:inspect-overrides")]
     InspectOverrides {
         #[serde(default)]
@@ -681,6 +710,23 @@ pub fn inspect_set(el: &ElementName, prop: &str, value: &str) -> Value {
         el,
         json!({ "type": "od:inspect-set", "prop": prop, "value": value }),
     )
+}
+
+/// Host → bridge: show `styles` on `el` until [`preview_clear`], or until the
+/// host asks for anything else of the page. No change, and not answered.
+#[must_use]
+pub fn preview_set(el: &ElementName, styles: &[(&str, String)]) -> Value {
+    let styles: Vec<Value> = styles
+        .iter()
+        .map(|(prop, value)| json!({ "prop": prop, "value": value }))
+        .collect();
+    about(el, json!({ "type": "od:preview-set", "styles": styles }))
+}
+
+/// Host → bridge: the page as it was before [`preview_set`].
+#[must_use]
+pub fn preview_clear() -> Value {
+    json!({ "type": "od:preview-clear" })
 }
 
 /// Host → bridge: undo the override of `prop` on `el`.
