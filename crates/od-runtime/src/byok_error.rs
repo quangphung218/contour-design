@@ -149,6 +149,7 @@ impl ErrorCause {
             "included credits",
             "out of credits",
             "spending limit",
+            "api usage limits",
             "budget limit",
             "overdue",
             "quota is not enough",
