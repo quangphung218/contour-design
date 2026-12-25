@@ -115,10 +115,15 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
     guard_preview(ctx);
     let what = Memo::new(move |before| what_now(ctx, before));
     let typing = Memo::new(move |_| tools.typing_now());
+    // The controls come in a turn of their own, before the next paint. After a
+    // presentation the element is read already: drawn with the strip in one
+    // call, they overflow the stack of the wasm, and the app stops.
+    let drawn = RwSignal::new(false);
+    Effect::new(move |_| drawn.set(true));
     // Not taken out while a text is typed: the fields stay as they are. But
     // why it cannot be changed is said in the line of the typing then.
     let main = Memo::new(move |_| {
-        let what = what.get();
+        let what = drawn.get().then(|| what.get())?;
         (!typing.get() || matches!(what, What::Element(_))).then_some(what)
     });
     view! {

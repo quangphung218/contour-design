@@ -228,6 +228,8 @@ those tests' doc comments.
       "clicks", "spaces", "previewflight"), `e2e/bridge.e2e.mjs` (`runPreview`)
 
 ## Traps
+- "memory access out of bounds" with no panic is a stack overflow: a big view drawn in one call. Draw a part of it in
+  a turn of its own (`EditStrip`, e2e `e2e/edit.e2e.mjs` "present") or behind `StackFrame` (`../od-ui-studio/src/studio.rs`).
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.
 - A late result (`spawn_then` UI part) closes or opens something only if a token taken at the start still matches,
   never the current mode.
