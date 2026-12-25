@@ -1727,9 +1727,12 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
    beside them, inside the stage's gutter, so it stays off the frame… */
 .preview:has(.preview-body > .versions) > .side-fab { right: calc(316px + var(--space-4)); }
 .preview:has(.preview-body > .versions:not(.tool-panel)) > .side-fab { right: calc(292px + var(--space-4)); }
-/* Above the Edit strip, with room for one line on top of it. */
-.preview:has(.edit-strip) > .side-fab { bottom: calc(var(--strip-height) + 34px + var(--space-2)); }
-.preview:has(.edit-strip.all) > .side-fab { bottom: calc(var(--strip-height) + var(--strip-all-height) + 34px + var(--space-2)); }
+/* Above the Edit strip and its lines, of which three show at once; with one or
+   none it keeps the room of one, so that it does not move as a line comes. */
+.preview:has(.strip-lines > :nth-child(2)) { --strip-lines: 68px; }
+.preview:has(.strip-lines > :nth-child(3)) { --strip-lines: 102px; }
+.preview:has(.edit-strip) > .side-fab { bottom: calc(var(--strip-height) + var(--strip-lines, 34px) + var(--space-2)); }
+.preview:has(.edit-strip.all) > .side-fab { bottom: calc(var(--strip-height) + var(--strip-all-height) + var(--strip-lines, 34px) + var(--space-2)); }
 @container preview (max-width: 760px) {
   .preview:has(.preview-body > .versions) > .side-fab,
   .preview:has(.preview-body > .versions:not(.tool-panel)) > .side-fab { right: max(var(--space-4), min(calc(316px + var(--space-4)), calc(100% - 48px - var(--space-4)))); }
@@ -2173,10 +2176,15 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .typed-text { overflow-wrap: anywhere; }
 .strip-head { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: var(--space-1); height: 42px; padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--color-border-subtle); }
 .strip-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); }
-.strip-kind { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
+.strip-kind { flex: none; font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
 .strip-by-ai { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .strip-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-by-ai .btn { flex: none; }
+.strip-message { flex-wrap: wrap; }
+.strip-message .strip-by-ai { flex-wrap: wrap; }
+.strip-message .strip-why { white-space: normal; }
+.strip-why-none { width: 100%; }
+.strip-why-none > .strip-message { height: auto; padding: 0; }
 .strip-save { flex: none; display: grid; align-items: center; justify-items: end; }
 .strip-save > span { grid-area: 1 / 1; display: flex; align-items: center; gap: var(--space-1); }
 /* With reduced motion every element has a 0.01 ms transition: for one frame
@@ -2194,11 +2202,19 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-message.error-text { color: var(--color-danger); }
 .strip-skeleton { height: 58px; margin: var(--space-4) var(--space-3); border-radius: var(--radius-md); }
 .strip-controls { box-sizing: border-box; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 100%; padding: var(--space-3) 0; }
-.strip-control { min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-3); border-left: 1px solid var(--color-border-subtle); }
+.strip-control { container: control / inline-size; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-3); border-left: 1px solid var(--color-border-subtle); }
 .strip-control:first-child { border-left: 0; }
 .strip-label { display: flex; align-items: center; gap: var(--space-1); min-width: 0; height: 24px; font-size: var(--text-sm); }
 .strip-control-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--weight-medium); }
 .strip-note { flex: none; display: inline-flex; align-items: center; gap: var(--space-0-5); color: var(--color-text-secondary); font-size: var(--text-xs); white-space: nowrap; }
+/* A name with a note beside it: both are whole in two lines of small text. The
+   words of the warning show where there is room, else its icon says them. */
+.strip-label:has(> .strip-note) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
+.strip-label > .strip-note { flex: 0 1 auto; min-width: min-content; line-height: 12px; white-space: normal; }
+.strip-label > .strip-note.warn { flex: none; }
+@container control (max-width: 260px) {
+  .strip-label .strip-note-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .strip-note.warn { color: var(--color-warning); }
 .strip-note .ico { width: 12px; height: 12px; }
 .strip-force { height: 24px; padding: 0 var(--space-1-5); border: 0; border-radius: var(--radius-sm); background: var(--color-accent-soft); color: var(--color-accent-text); font-weight: var(--weight-medium); cursor: pointer; }
@@ -2222,13 +2238,18 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-prop.overridden .strip-prop-name > span:first-child { color: var(--color-accent-text); font-weight: var(--weight-semibold); }
 .strip-prop-value { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .strip-prop-value .input { flex: 1; min-width: 0; height: 28px; padding: 0 var(--space-1-5); font-family: var(--font-mono); font-size: var(--text-xs); }
-.strip-prop-note { grid-column: 2; display: flex; gap: var(--space-1); }
+.strip-prop-note { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+/* Beside open files: Save in few words leaves the kind its room. */
+@container preview (max-width: 780px) {
+  .strip-save .strip-sized.strip-wide { display: none; }
+  .strip-save .strip-sized.strip-narrow { display: inline-grid; }
+}
 @container preview (max-width: 680px) {
   .edit-strip, .side-fab { --strip-height: 199px; }
   .edit-strip .strip-wide { display: none; }
   .edit-strip .strip-narrow { display: inline-flex; }
   .edit-strip .strip-narrow.strip-sized { display: inline-grid; }
-  .strip-all { width: var(--control-sm); padding: 0; }
+  .strip-all, .strip-save .btn[data-testid="manual-discard"] { width: var(--control-sm); padding: 0; }
   .strip-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 0; padding: var(--space-1-5) 0; }
   .strip-control { gap: var(--space-0-5); justify-content: center; }
   .strip-control:nth-child(odd) { border-left: 0; }

@@ -28,9 +28,12 @@
 // - the swatch shows the colour of the page, however it is written (#709);
 // - the strip has one height, with and without an element; at 900×600 all four
 //   controls show with no scroll and no text of them is cut (vi, en), light
-//   and dark.
+//   and dark; nor beside "Not changed" in the languages with the longest words;
+// - Save and Undo do what they were pressed for, whatever shows by the time the
+//   page has answered; one that writes nothing says so.
 //
-// Run through ./run.sh. OD_EDIT_ONLY=name runs one case.
+// Run through ./run.sh. OD_EDIT_ONLY=name,name runs those cases alone; a name
+// that no case has fails.
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
@@ -2416,6 +2419,7 @@ Object.assign(CASES, {
     // Another element picked: it goes, as nothing shows it.
     await s.style('color', 'rgb(1, 2, 3)');
     await s.id('manual-change-it').click();
+    await until(async () => (await s.focus()) === 'manual-style-color' || s.focus(), 'the focus stays at the control');
     await until(async () => (await s.css('#title', 'color')) === 'rgb(1, 2, 3)', 'changed all the same');
     await s.id('manual-not-changed').waitFor({ state: 'detached' });
     assert.equal(await s.changes(), 1);
@@ -2426,6 +2430,263 @@ Object.assign(CASES, {
     await s.id('manual-save').click();
     await s.has('color: rgb(7, 8, 9) !important');
     await until(async () => (await s.css('#title', 'color')) === 'rgb(7, 8, 9)', 'the page saved');
+    // One property back to what it was: the focus stays on its field.
+    await s.settled();
+    await s.view('props');
+    await s.id('manual-prop-letter-spacing').fill('3px');
+    await s.id('manual-prop-letter-spacing').press('Enter');
+    await s.id('manual-style-reset-letter-spacing').click();
+    await until(async () => (await s.focus()) === 'manual-prop-letter-spacing' || s.focus(), 'the focus stays at the property');
+    assert.equal(await s.changes(), 0);
+  },
+
+  /** Save pressed while the page loads again, and another file shown before
+   * the page said whether it follows the style: the file of the press is
+   * written, whatever shows by then. */
+  async saveleft(s) {
+    await s.edit();
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await s.settled();
+    await s.pick('#other', 'h1');
+    // The same change of the element with the same path: not to be mistaken
+    // for the one of the press.
+    await s.style('color', 'rgb(1, 2, 3)');
+    await until(async () => (await s.changes()) === 1, 'a change of the other file');
+    const other = s.file('other.html');
+    await s.open('index.html');
+    await s.frame.locator('#title').waitFor();
+    await s.settled();
+    await s.pick('#title', 'h1');
+    // The page loads again and has no key yet: it answers nothing.
+    const key = await s.hold(/\/edit-keys\//);
+    s.write('index.html', s.file().replace('First words.', 'Their words.'));
+    await key.sent();
+    await s.style('color', 'rgb(1, 2, 3)');
+    const from = s.writes.length;
+    await s.id('manual-save').click();
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await s.has('<h1 id="title" style="color: rgb(1, 2, 3)">');
+    key.release();
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'the change of the other file');
+    await sleep(500);
+    assert.equal(s.file('other.html'), other, 'a file was written whose Save was not pressed');
+    assert.deepEqual(s.writes.slice(from).map((w) => w.file), ['index.html']);
+    await s.open('index.html');
+    await s.frame.locator('#title').waitFor();
+    await s.settled();
+    await until(async () => (await s.changes()) === 0 || s.changes(), 'the change saved is no change');
+  },
+
+  /** A Save is written, and the page is read again before the app hears that
+   * it was: what is typed meanwhile is a change like any other. */
+  async readfirst(s) {
+    await s.edit();
+    await s.pick('.leaf', 'p');
+    await s.style('font-size', '30px');
+    let answer;
+    const answered = new Promise((r) => { answer = r; });
+    await s.page.route(/\/source-edits$/, async (route) => {
+      const response = await route.fetch();
+      await answered;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await s.view('attributes');
+    const read = s.page.waitForResponse(async (r) => /\/source-element$/.test(r.url()) && panelRead(r.request()) && (await r.text()).includes('font-size'));
+    await s.id('manual-save').click();
+    await s.has('<p class="leaf" style="font-size: 30px">');
+    await s.id('manual-attributes').fill('{"class":"leaf big","style":"font-size: 30px"}');
+    await read;
+    await sleep(100);
+    answer();
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'the attributes typed are a change');
+    await s.id('manual-save').click({ timeout: 5000 });
+    await s.has('class="leaf big"');
+    assert.equal(await s.id('manual-doubt').count(), 0, 'its own write taken for another\'s');
+    // Another file is not the one written: it waits for nothing, with a style
+    // tried on it before and new HTML on its way to the first one.
+    await s.settled();
+    await s.open('other.html');
+    await s.pick('#other', 'h1');
+    await s.style('color', 'rgb(4, 5, 6)');
+    await until(async () => (await s.css('#other', 'color')) === 'rgb(4, 5, 6)', 'a style on the other file');
+    await s.open('index.html');
+    await s.frame.locator('#title').waitFor();
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await s.view('html');
+    let late;
+    const gate = new Promise((r) => { late = r; });
+    await s.page.route(/\/source-edits$/, async (route) => {
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await s.id('manual-html').fill('<h1 id="title">Tea shop</h1>');
+    await s.id('manual-save').click();
+    await s.has('Tea shop');
+    await s.open('other.html');
+    await until(async () => (await s.css('#other', 'color')) === 'rgb(4, 5, 6)', 'its style back');
+    await s.pick('#other', 'h1');
+    assert.ok(await s.id('manual-save').isDisabled(), 'the first write still on its way');
+    late();
+    await until(async () => s.id('manual-save').isEnabled(), 'Save on again');
+  },
+
+  /** Another element picked while Save waits for the page: what is written
+   * is what there was at the press, on the elements it was for. A page that
+   * says nothing holds a Save for a moment only, and a style that it does not
+   * follow is not written, and that is said. */
+  async savepress(s) {
+    s.write('index.html', PAGE.replace('.card{', '.leaf{color:rgb(9, 9, 9)!important}.card{'));
+    await until(async () => (await s.css('.leaf', 'color')) === 'rgb(9, 9, 9)', 'the new page');
+    await s.settled();
+    await s.edit();
+    await s.view('layers');
+    const layer = (text) => s.page.getByTestId('manual-layer').filter({ hasText: text }).first();
+    /** The page loads again, and has no key until the gate opens. */
+    const loading = async (from, to) => {
+      const key = await s.hold(/\/edit-keys\//);
+      s.write('index.html', s.file().replace(from, to));
+      await key.sent();
+      return key;
+    };
+    await s.pick('#link', 'a');
+    let key = await loading('First words.', 'Their words.');
+    await s.id('manual-href').fill('menu.html');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.view('layers');
+    await s.id('manual-save').click();
+    await layer('Second words.').click();
+    key.release();
+    await s.has('<a id="link" href="menu.html" style="color: rgb(1, 2, 3)">');
+    await until(async () => (await s.changes()) === 0 || s.changes(), 'all of it saved');
+    assert.ok(s.file().includes('<p>Second words.</p>'), 'the element picked since was written');
+    await s.settled();
+    // The page never says: 3 s at most.
+    await s.pick('#title', 'h1');
+    key = await loading('Third words.', 'Last words.');
+    await s.style('color', 'rgb(4, 5, 6)');
+    const start = Date.now();
+    await s.id('manual-save').click();
+    await s.has('<h1 id="title" style="color: rgb(4, 5, 6)">');
+    assert.ok(Date.now() - start < 6000, `${Date.now() - start} ms`);
+    key.release();
+    await s.settled();
+    // Nothing of a Save is written: said, with the element, as it is not the
+    // one picked any more.
+    await s.pick('.leaf', 'p');
+    const file = () => s.file();
+    key = await loading('Their words.', 'Some words.');
+    const before = file();
+    await s.style('color', 'rgb(7, 8, 9)');
+    await s.view('layers');
+    await s.id('manual-save').click();
+    await layer('Second words.').click();
+    key.release();
+    await s.id('manual-error').getByText('The page keeps the old value').waitFor();
+    assert.equal(await s.id('manual-other').innerText(), '<p>');
+    assert.equal(file(), before, 'a style with no effect was written');
+    await s.id('manual-other').click();
+    await s.all(false);
+    await s.id('manual-change-it').click();
+    await s.id('manual-error').waitFor({ state: 'detached' });
+    await s.id('manual-save').click();
+    await s.has('<p class="leaf" style="color: rgb(7, 8, 9) !important">');
+  },
+
+  /** Undo pressed, and another file shown before the step went: no other
+   * file changes, and the press that did nothing says so. */
+  async undoleft(s) {
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-save').click();
+    await s.has('rgb(1, 2, 3)');
+    await s.settled();
+    await s.style('font-size', '50px');
+    const [mine, other] = [s.file().replace('First words.', 'Their words.'), s.file('other.html')];
+    const key = await s.hold(/\/edit-keys\//);
+    s.write('index.html', mine);
+    await key.sent();
+    await s.id('manual-undo').click();
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await s.id('notice').getByText('index.html').waitFor();
+    key.release();
+    await s.settled();
+    assert.deepEqual([s.file(), s.file('other.html')], [mine, other]);
+    await s.pick('#other', 'h1');
+    await s.style('color', 'rgb(4, 5, 6)');
+    await until(async () => s.id('manual-save').isEnabled(), 'Save on again');
+  },
+
+  /** New HTML with another text, and a style on the same element: the HTML is
+   * written, and the style stays a change, also where the page loads again
+   * before the app hears of the write. */
+  async htmlstyle(s) {
+    await s.edit();
+    for (const [late, text] of [[false, 'Tea shop'], [true, 'Tea room']]) {
+      await s.pick('#title', 'h1');
+      await s.view('html');
+      await s.id('manual-html').fill(`<h1 id="title">${text}<script>1</script></h1>`);
+      await s.all(false);
+      const color = late ? 'rgb(4, 5, 6)' : 'rgb(1, 2, 3)';
+      await s.style('color', color);
+      assert.equal(await s.changes(), 2, text);
+      let answer = () => {};
+      if (late) {
+        const answered = new Promise((r) => { answer = r; });
+        await s.page.route(/\/source-edits$/, async (route) => {
+          const response = await route.fetch();
+          await answered;
+          await route.fulfill({ response });
+        }, { times: 1 });
+      }
+      const key = s.page.waitForResponse(/\/edit-keys\//);
+      await s.id('manual-save').click();
+      await s.has(`<h1 id="title">${text}<script>1</script></h1>`);
+      if (late) {
+        await key;
+        await sleep(400);
+        answer();
+      }
+      await s.frame.locator('#title', { hasText: text }).waitFor();
+      await s.settled();
+      await until(async () => (await s.changes()) === 1 || s.changes(), `${text}: the style is still a change`);
+      await until(async () => (await s.css('#title', 'color')) === color, `${text}: the style on the page`);
+      assert.equal(await s.id('tool-status').count(), 0, `${text}: a change dropped`);
+      await s.id('manual-save').click();
+      await s.has(`<h1 id="title" style="color: ${color}">${text}`);
+      await s.settled();
+      s.write('index.html', PAGE);
+      await s.frame.locator('#title', { hasText: 'Tea house' }).waitFor();
+      await s.settled();
+    }
+  },
+
+  /** Inner space, one side after it, then Inner space back: Discard leaves
+   * nothing of them on the page. A width the page works out is shown short. */
+  async sides(s) {
+    s.write('index.html', PAGE.replace('.card{padding:12px;', '#sec{padding:28px 40px 60px;width:33.3333%}.card{padding:12px;').replace('<p>First words.</p>', '<section id="sec"><h2>Part</h2></section>'));
+    const paddings = () => s.frame.locator('#sec').evaluate((e) => getComputedStyle(e).padding);
+    await until(async () => (await paddings()) === '28px 40px 60px', 'the new page');
+    await s.settled();
+    await s.edit();
+    await s.frame.locator('#sec').click({ position: { x: 4, y: 4 } });
+    await s.picked('section');
+    await s.style('padding', '20px');
+    await until(async () => (await paddings()) === '20px', 'Inner space');
+    await s.style('padding-bottom', '9px');
+    await until(async () => (await paddings()) === '20px 20px 9px', 'Space below');
+    await s.view('props');
+    assert.match(await s.id('manual-prop-width').inputValue(), /^\d+\.\d{1,2}px$/, 'the width shown');
+    await s.id('manual-style-reset-padding').click();
+    await until(async () => (await paddings()) === '28px 40px 9px' || paddings(), 'Space below stays');
+    await s.id('manual-discard').click();
+    await until(async () => (await paddings()) === '28px 40px 60px' || paddings(), 'all back');
+    assert.equal(await s.changes(), 0);
   },
 
   /** "Mobile too": the page sets the property for a small screen, in the
@@ -2968,9 +3229,11 @@ async function made(browser, name) {
     // of its style (case `counted`).
     await s.pick('#changed', 'p');
     await said.getByText(say.text, { exact: true }).waitFor();
-    // Plain names, in the language; the CSS name is the tooltip's.
+    // Plain names, in the language, each beside its CSS name.
     await s.pick('#shop', 'h1');
-    const names = await s.page.locator('.inspect-row > span:first-child').evaluateAll((l) => l.map((e) => [e.textContent, e.title]));
+    await s.view('props');
+    const names = await s.page.locator('.strip-prop .strip-prop-name').evaluateAll((l) => l.map((e) => [...e.children].map((c) => c.textContent)));
+    await s.all(false);
     assert.equal(names.length, 14, at);
     assert.deepEqual([names[0], names[7], names[11]], locale === 'vi'
       ? [['Màu chữ', 'color'], ['Giãn chữ', 'letter-spacing'], ['Bo góc', 'border-radius']]
@@ -2991,7 +3254,8 @@ const cut = (page) => page.evaluate(() => {
     for (const el of [root, ...root.querySelectorAll('*')]) {
       if (/^(INPUT|TEXTAREA|SVG|PATH)$/i.test(el.tagName) || el.closest('svg') || !el.textContent.trim() || !el.clientWidth) continue;
       const s = getComputedStyle(el);
-      if (/auto|scroll/.test(s.overflowX) || s.textOverflow === 'ellipsis') continue;
+      // Clipped: for a screen reader alone.
+      if (/auto|scroll/.test(s.overflowX) || s.textOverflow === 'ellipsis' || s.clipPath !== 'none') continue;
       if (el.scrollWidth - el.clientWidth > 1) out.push(`${el.tagName}.${el.className} "${el.textContent.trim().slice(0, 30)}" +${el.scrollWidth - el.clientWidth}`);
     }
   }
@@ -3136,13 +3400,108 @@ async function strip(browser, name) {
     assert.deepEqual(await s.page.locator('.strip-prop').count(), 14, `${at}: the properties`);
     await s.id('manual-prop-height').scrollIntoViewIfNeeded();
     assert.ok(await s.seenOnScreen('manual-prop-height'), `${at}: the last property`);
+    if (width < 1000) assert.equal((await s.id('manual-delete-narrow').innerText()).trim(), 'Delete', `${at}: Delete has no words`);
+    // "All properties" open, a text that a script made: why it has no
+    // properties, and the button, also while a text is typed.
+    s.write('index.html', MADE);
+    await s.frame.locator('#add').waitFor();
+    await s.settled();
+    const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
+    await s.frame.locator('.card:nth-of-type(1) h3').click();
+    await read;
+    const why = s.id(width < 1000 ? 'manual-all-not-in-source' : 'manual-not-in-source');
+    await why.getByText('This text cannot be edited by hand.', { exact: true }).waitFor();
+    assert.ok(await s.seenOnScreen(width < 1000 ? 'manual-all-ask-ai' : 'manual-ask-ai'), `${at}: the button in view`);
+    assert.equal(await s.page.locator('.strip-all-scroll').getByText('Click a text').count(), 0, `${at}: asks for a click`);
+    await s.page.screenshot({ path: `${OUT}edit-made-all-${name}-${width}.png` });
+    await s.all(false);
+    // The chat folded: its button is clear of the lines on the strip, a Save
+    // refused and the AI at work.
+    await s.pick('#shop', 'h1');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.page.route(/\/source-edits$/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+    await s.id('manual-save').click();
+    await s.id('manual-error').waitFor();
+    await s.id('composer').fill('slow please');
+    await s.id('composer').press('Enter');
+    await s.id('manual-ai-works').waitFor();
+    await s.id('conversation-menu').click();
+    await s.id('collapse-chat').click();
+    await s.page.locator('.side-fab').waitFor();
+    await sleep(400);
+    const [fab, retry] = await Promise.all([s.page.locator('.side-fab').boundingBox(), s.id('manual-retry').boundingBox()]);
+    assert.ok(fab.y + fab.height <= retry.y, `${at}: the chat's button is over Try again ${JSON.stringify([fab, retry])}`);
+    assert.ok(await s.seenOnScreen('manual-retry'), `${at}: Try again is covered`);
+    await s.page.screenshot({ path: `${OUT}edit-two-lines-${name}-${width}.png` });
     assert.deepEqual(s.errors, [], `${at}: page errors`);
     await s.context.close();
   }
 }
 
+/** What of the strip is not whole: the kind of the element, the name of a
+ * control or a button cut, spilling out of its control, or under another. */
+const squeezed = (page) => page.evaluate(() => {
+  const out = [];
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
+  const say = (el, what) => out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 30)}" ${what}`);
+  const words = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r; };
+  for (const el of document.querySelectorAll('.strip-kind, .strip-control-name, .strip-force, .strip-label > .strip-note')) {
+    if (!shown(el)) continue;
+    if (el.matches('.warn')) continue; // its words are for a screen reader where there is no room
+    const [text, box] = [words(el).getBoundingClientRect(), el.getBoundingClientRect()];
+    const lines = new Set([...words(el).getClientRects()].map((r) => Math.round(r.top))).size;
+    if (text.right - box.right > 1 || box.left - text.left > 1 || lines > 2) say(el, `cut: ${Math.round(text.width)} px in ${Math.round(box.width)}, ${lines} lines`);
+  }
+  for (const row of document.querySelectorAll('.strip-head, .strip-label')) {
+    const around = row.getBoundingClientRect();
+    const items = [...row.querySelectorAll('.strip-kind, .strip-control-name, .strip-note, button')].filter(shown);
+    items.forEach((el, i) => {
+      const r = el.getBoundingClientRect();
+      if (r.right - around.right > 1 || around.left - r.left > 1 || r.bottom - around.bottom > 1 || around.top - r.top > 1) say(el, `out of its row by ${Math.round(r.right - around.right)}`);
+      const next = items[i + 1]?.getBoundingClientRect();
+      if (next && r.right - next.left > 1 && next.right - r.left > 1) say(el, `over the next by ${Math.round(r.right - next.left)}`);
+    });
+  }
+  return out;
+});
+
+/** The strip in the languages with the longest words, in the smallest window
+ * and beside the open files, with "Not changed" and "Mobile too" shown. */
+async function tight(browser, name) {
+  const page = PAGE.replace('.card{', '#title,#order{color:rgb(9, 9, 9)!important}#order{background:#123;padding:9px;display:inline-block}@media (max-width:600px){#title{font-size:20px}#order{border-radius:3px}}.card{')
+    .replace('<p>First words.</p>', '<p><a id="order" href="b.html">Order</a></p>');
+  for (const locale of (process.env.OD_EDIT_LOCALES || 'de,fr,ru,hu,vi').split(',')) {
+    await config({ locale });
+    for (const [width, height] of [[900, 600], [1360, 860]]) {
+      const s = await studio(browser, { width, height });
+      const at = `${name} ${locale} ${width}x${height}`;
+      s.write('index.html', page);
+      await s.frame.locator('#order').waitFor();
+      await s.settled();
+      if (!(await s.id('files-panel').isVisible())) await s.id('show-files').click();
+      await s.edit();
+      const wrong = [];
+      for (const [selector, tag, prop, value] of [['#title', 'h1', 'font-size', '41px'], ['#order', 'a', 'border-radius', '5px']]) {
+        await s.pick(selector, tag);
+        wrong.push(...(await squeezed(s.page)).map((w) => `${selector}: ${w}`));
+        await s.style(prop, value);
+        await s.id('manual-mobile-too').waitFor();
+        await s.style('color', 'rgb(1, 2, 3)');
+        await s.id('manual-change-it').waitFor();
+        wrong.push(...(await squeezed(s.page)).map((w) => `${selector}, not changed: ${w}`));
+        await s.page.screenshot({ path: `${OUT}edit-tight-${name}-${locale}-${width}-${tag}.png` });
+      }
+      assert.deepEqual(wrong, [], `${at}: not whole`);
+      assert.deepEqual(await cut(s.page), [], `${at}: text cut`);
+      await s.context.close();
+    }
+  }
+  await config({ locale: 'en' });
+}
+
 /** The panel at the default and the smallest window, in both languages. */
 async function looks(browser, name) {
+  await tight(browser, name);
   for (const [locale, colorScheme] of [['vi', 'light'], ['en', 'dark']]) {
     await config({ locale });
     for (const [size, width, height] of [['default', 1440, 900], ['smallest', 900, 600]]) {
@@ -3178,8 +3537,16 @@ async function looks(browser, name) {
   await config({ locale: 'en' });
 }
 
+/** The cases that open their own studio, one engine after the other. */
+const ALONE = { small, strip, counted, made, looks };
+/** `OD_EDIT_ONLY`: the cases to run, by name; none asked for, all of them. */
+const only = ONLY?.split(',').map((n) => n.trim()).filter(Boolean) ?? [];
+const wanted = (label) => !only.length || only.includes(label);
+
 const failed = [];
 try {
+  // A name mistyped would run nothing, and pass.
+  assert.deepEqual(only.filter((n) => !(n in CASES) && !(n in ALONE)), [], 'OD_EDIT_ONLY names cases that there are not');
   await until(async () => (await fetch(`${BASE}/api/health`)).ok, 'daemon healthy', 30_000);
   await config({ onboardingCompleted: true, agentId: 'claude', locale: 'en' });
   // The engines side by side: each case has a project of its own.
@@ -3187,7 +3554,7 @@ try {
     const browser = await engine.launch();
     try {
       for (const [label, run] of Object.entries(CASES)) {
-        if (ONLY && !ONLY.split(',').includes(label)) continue;
+        if (!wanted(label)) continue;
         const start = Date.now();
         let s;
         try {
@@ -3207,33 +3574,16 @@ try {
       await browser.close();
     }
   }));
-  for (const [label, run] of [['small', small], ['strip', strip]]) {
-    if (ONLY && !ONLY.split(',').includes(label)) continue;
+  // On their own: some set the language of the app.
+  for (const [label, run] of Object.entries(ALONE)) {
+    if (!wanted(label)) continue;
     for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
       const browser = await engine.launch();
       const start = Date.now();
       await run(browser, name).then(() => log(`${name} ${label} ok ${Date.now() - start} ms`), (e) => failed.push(`${name} ${label}: ${e.stack}`)).finally(() => browser.close());
     }
   }
-  // On its own: it sets the language of the app.
-  if (!ONLY || ONLY === 'counted') {
-    for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
-      const browser = await engine.launch();
-      await counted(browser, name).catch((e) => failed.push(`${name} counted: ${e.stack}`)).finally(() => browser.close());
-    }
-  }
-  if (!ONLY || ONLY === 'made') {
-    for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
-      const browser = await engine.launch();
-      await made(browser, name).catch((e) => failed.push(`${name} made: ${e.stack}`)).finally(() => browser.close());
-    }
-  }
-  if (!ONLY || ONLY === 'looks') {
-    for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
-      const browser = await engine.launch();
-      await looks(browser, name).catch((e) => failed.push(`${name} looks: ${e.stack}`)).finally(() => browser.close());
-    }
-  }
+  await config({ locale: 'en' });
 } finally {
   daemon.kill('SIGTERM');
   await new Promise((r) => (daemon.exitCode !== null ? r() : daemon.once('exit', r)));

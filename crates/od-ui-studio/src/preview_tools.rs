@@ -148,7 +148,7 @@ pub struct Tools {
     pressed_at: StoredValue<f64>,
     click_wait: StoredValue<bool>,
     /// An Undo (`true`) or Redo pressed while a text was typed.
-    step_waits: StoredValue<Option<bool>>,
+    step_waits: StoredValue<Option<(String, bool)>>,
     /// Who waits for the frame's load to have its edit key ([`Self::frame_ready`]).
     key_waits: StoredValue<Vec<std::task::Waker>>,
     /// Who waits for the page to say whether it follows the styles tried
@@ -268,6 +268,21 @@ fn try_style(overrides: &mut Vec<Override>, mut one: Override) {
         o.el = one.el.clone();
     }
     overrides.push(one);
+}
+
+/// Takes from `now`, the styles of the page shown, what is known since of
+/// `tried`. Whether one of them still waits for the page. One that is not
+/// there any more has its last answer: the page says no more of it.
+fn take_answers(tried: &mut [Override], now: &[Override]) -> bool {
+    let mut waits = false;
+    for o in tried.iter_mut().filter(|o| o.asked) {
+        let same = |n: &&Override| n.el == o.el && n.prop == o.prop && n.value == o.value;
+        if let Some(n) = now.iter().find(same) {
+            *o = n.clone();
+            waits |= o.asked;
+        }
+    }
+    waits
 }
 
 /// Takes out the overrides that `sent` wrote; one set to another value
@@ -716,28 +731,6 @@ impl Tools {
         .await;
     }
 
-    /// Resolves once the page said of each style tried whether it follows it
-    /// (`Override::asked`). A page that does not answer holds nothing for
-    /// long.
-    pub(super) async fn styles_answered(self) {
-        self.frame_ready().await;
-        let mut limit = gloo_timers::future::TimeoutFuture::new(1500);
-        std::future::poll_fn(|cx| {
-            // `None`: the Studio is gone.
-            let waits = self
-                .overrides
-                .try_with_untracked(|l| l.iter().any(|o| o.asked))
-                == Some(true);
-            if !waits || std::pin::Pin::new(&mut limit).poll(cx).is_ready() {
-                return std::task::Poll::Ready(());
-            }
-            self.style_waits
-                .try_update_value(|w| w.push(cx.waker().clone()));
-            std::task::Poll::Pending
-        })
-        .await;
-    }
-
     /// The page answered for the styles `answers` names: whether it keeps its
     /// own value of each.
     fn answered(self, answers: impl Fn(&Override) -> Option<bool>) {
@@ -754,6 +747,12 @@ impl Tools {
                 }
             });
         }
+        self.wake_styles();
+    }
+
+    /// The styles tried, or what is known of them, are others now: for
+    /// [`StudioCtx::styles_answered`].
+    fn wake_styles(self) {
         for waker in self
             .style_waits
             .try_update_value(std::mem::take)
@@ -765,7 +764,7 @@ impl Tools {
 
     /// The id of the load the main frame shows.
     pub(super) fn frame_id(self) -> String {
-        self.frame_kid.get_value()
+        self.frame_kid.try_get_value().unwrap_or_default()
     }
 
     /// The tag of the source the frame shows ([`Self::page`]).
@@ -858,6 +857,11 @@ impl Tools {
         self.writes.with_value(Turns::take)
     }
 
+    /// The queue of [`Self::write_turn`], to take a turn of after an `await`.
+    pub(super) fn writes(self) -> Arc<Turns> {
+        self.writes.get_value()
+    }
+
     /// An undo or a redo goes to the daemon: keep this until its answer has
     /// moved the places held.
     pub(super) fn restoring(self) -> Option<Turn> {
@@ -867,7 +871,11 @@ impl Tools {
     /// Waits for the undo or redo on its way. The page may load again
     /// before the answer that says where the styles tried are now. Take no
     /// [`Self::restoring`] before waiting for the frame: this holds its key.
-    async fn restored(self) {
+    /// A page of another file than the one written has nothing to wait for.
+    async fn restored(self, file: &str) {
+        if !self.manual.writes(file) {
+            return;
+        }
         if let Some(turn) = self.restoring() {
             turn.ready().await;
         }
@@ -934,6 +942,8 @@ impl Tools {
         self.a11y_seq.update_value(|n| *n = n.wrapping_add(1));
         self.a11y.set(A11y::default());
         self.manual.forget(last, now);
+        // The page left answers no more.
+        self.wake_styles();
     }
 
     /// Adds `text` to the status line shown (a warning that goes with
@@ -1065,6 +1075,40 @@ fn retext_overrides(overrides: &mut [Override], el: &ElementName, text: &str) {
     for o in overrides.iter_mut().filter(|o| o.el == *el) {
         o.text.clone_from(&print);
     }
+}
+
+/// The elements of `whole` have new HTML in the source: the styles tried on
+/// them go with the text they have now.
+pub(super) fn rewritten(overrides: &mut [Override], whole: &[ElementEdit]) {
+    for ElementEdit { el, edit } in whole {
+        if overrides.iter().any(|o| o.el == *el)
+            && let Some(text) = edit.outer_html.as_deref().and_then(text_of_html)
+        {
+            retext_overrides(overrides, el, &text);
+        }
+    }
+}
+
+/// The text of the first element of `html`, as the bridge prints it
+/// (`plainText`). In a `<template>` nothing of it runs or loads.
+fn text_of_html(html: &str) -> Option<String> {
+    use wasm_bindgen::JsCast;
+    let template = document().create_element("template").ok()?;
+    template.set_inner_html(html);
+    let content = js_sys::Reflect::get(&template, &"content".into()).ok()?;
+    let first = js_sys::Reflect::get(&content, &"firstElementChild".into()).ok()?;
+    let el: web_sys::Element = first.dyn_into().ok()?;
+    let code = el
+        .query_selector_all("script, style, template, noscript")
+        .ok()?;
+    for i in 0..code.length() {
+        if let Some(node) = code.item(i)
+            && let Some(parent) = node.parent_node()
+        {
+            let _ = parent.remove_child(&node);
+        }
+    }
+    el.text_content()
 }
 
 /// The text of `el` goes from `was` to `text` by an Undo or a Redo:
@@ -1506,7 +1550,7 @@ impl StudioCtx {
                 let file = self.active_untracked().unwrap_or_default();
                 self.tasks.spawn_then(
                     async move {
-                        tools.restored().await;
+                        tools.restored(&file).await;
                         let list = tools.overrides.try_get_untracked().unwrap_or_default();
                         place_overrides(&base, &page, &file, &list).await
                     },
@@ -1583,7 +1627,7 @@ impl StudioCtx {
                 (current() && !list.is_empty()).then_some(list)
             };
             if tried().is_some() {
-                tools.restored().await;
+                tools.restored(&file).await;
             }
             let overrides = tried();
             let placed = match overrides {
@@ -1675,6 +1719,31 @@ impl StudioCtx {
         if !list.is_empty() {
             bridge::post_main(&pb::inspect_replay(&list));
         }
+    }
+
+    /// Waits until the page of `file` said of each of `tried`, which a press
+    /// is to write, whether it follows it (`Override::asked`), and takes in
+    /// what is known of them by then. A page that does not answer, or that is
+    /// not shown any more, holds nothing for long.
+    pub(super) async fn styles_answered(self, file: &str, tried: &mut [Override]) {
+        let tools = self.tools;
+        let mut limit = gloo_timers::future::TimeoutFuture::new(3000);
+        std::future::poll_fn(|cx| {
+            // `None`: the Studio is gone.
+            let waits = self.shows(file)
+                && tools
+                    .overrides
+                    .try_with_untracked(|now| take_answers(tried, now))
+                    == Some(true);
+            if !waits || std::pin::Pin::new(&mut limit).poll(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+            tools
+                .style_waits
+                .try_update_value(|w| w.push(cx.waker().clone()));
+            std::task::Poll::Pending
+        })
+        .await;
     }
 
     /// The elements of `file` that changes not written are kept for, with
@@ -1955,7 +2024,7 @@ impl StudioCtx {
     /// Undo (`undo`) or Redo pressed while a text is typed in the page: the
     /// typing ends now, as with Enter, and the step waits for its write.
     /// `false` when none is typed.
-    pub(super) fn after_typing(self, undo: bool) -> bool {
+    pub(super) fn after_typing(self, file: &str, undo: bool) -> bool {
         let tools = self.tools;
         let Some(doc) = tools
             .typing
@@ -1963,7 +2032,7 @@ impl StudioCtx {
         else {
             return false;
         };
-        tools.step_waits.set_value(Some(undo));
+        tools.step_waits.set_value(Some((file.to_owned(), undo)));
         bridge::post_main(&pb::edit_mode(false, doc.as_deref()));
         bridge::post_main(&pb::edit_mode(true, doc.as_deref()));
         // A page that does not answer: written from what it said last.
@@ -1979,14 +2048,14 @@ impl StudioCtx {
 
     /// The Undo or Redo that waited for the typing to end.
     fn take_waiting_step(self) {
-        if let Some(undo) = self
+        if let Some((file, undo)) = self
             .tools
             .step_waits
             .try_update_value(Option::take)
             .flatten()
         {
             self.tools.manual.busy.set(false);
-            self.manual_history(undo);
+            self.history_of(file, undo);
         }
     }
 
@@ -4582,6 +4651,32 @@ mod tests {
 
     /// #704: a script drew the element again between two styles. The one
     /// tried last is written, as one edit, by the selector of now.
+    /// A Save waits for the page's word on the styles it is to write, and
+    /// for no other; one taken out since has its last word.
+    #[test]
+    fn a_save_takes_the_last_answer_for_its_own_styles() {
+        let one = |sel: &str, value: &str, asked: bool| Override {
+            el: named(sel),
+            prop: "color".into(),
+            value: value.into(),
+            asked,
+            ..Override::default()
+        };
+        let mut tried = vec![one("h1", "red", true), one("p", "blue", true)];
+        let mut now = vec![one("h1", "red", true), one("p", "green", true)];
+        assert!(take_answers(&mut tried, &now), "the page did not say");
+        now[0].asked = false;
+        now[0].unfollowed = true;
+        now.push(one("a", "red", true));
+        assert!(!take_answers(&mut tried, &now), "waits for another's");
+        assert!(tried[0].unfollowed);
+        // Set to another value since: what the press had is written.
+        assert_eq!(tried[1].value, "blue");
+        // It keeps that word once the style is gone from the page.
+        assert!(!take_answers(&mut tried, &[]));
+        assert!(tried[0].unfollowed);
+    }
+
     #[test]
     fn a_style_tried_after_a_script_drew_the_element_again_wins() {
         let name = |selector: &str| -> ElementName {

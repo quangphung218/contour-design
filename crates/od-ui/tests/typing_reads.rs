@@ -112,7 +112,7 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "app/manual_edit.rs",
-        "manual_history",
+        "history_of",
         2,
         "asks at once, and again after a timer that runs once the messages are read",
     ),

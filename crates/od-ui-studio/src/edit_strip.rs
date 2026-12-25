@@ -9,7 +9,7 @@
 //! top: the buttons below it stay where they are under a press.
 
 use super::bridge;
-use super::focus::{focus_testid_next_frame, focus_while_open, group_keys, roving};
+use super::focus::{focus_while_open, group_keys, roving};
 use super::icons::{Glyph, icon};
 use super::manual_edit::{Problem, Unread, View, ask_for_element};
 use super::preview_tools::{ToolStatus, swatch_of};
@@ -125,6 +125,12 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
     focus_while_open(node, |_| None);
     let what = Memo::new(move |before| what_now(ctx, before));
     let typing = Memo::new(move |_| tools.typing_now());
+    // Not taken out while a text is typed: the fields stay as they are. But
+    // why it cannot be changed is said in the line of the typing then.
+    let main = Memo::new(move |_| {
+        let what = what.get();
+        (!typing.get() || matches!(what, What::Element(_))).then_some(what)
+    });
     view! {
         <aside class="edit-strip" class:all=move || m.all_open.get() data-testid="tool-panel" tabindex="-1"
             aria-label=t(T::Edit) node_ref=node>
@@ -134,15 +140,18 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
                 {move || typing.get().then(|| view! {
                     <div class="strip-message" data-testid="edit-typing">
                         <span>{t(T::EditTyping)}</span>
+                        {move || match what.get() {
+                            What::NotByHand(i) => Some(by_hand_not(ctx, *i, "")),
+                            _ => None,
+                        }}
                         <button class="btn small" data-testid="edit-typing-done" on:click=move |_| ctx.end_typing()>{t(T::EditDone)}</button>
                     </div>
                 })}
-                // Not taken out while a text is typed: the fields stay as they are.
                 <div class="strip-main" class:away=move || typing.get()>
-                    {move || body(ctx, what.get())}
+                    {move || main.get().map(|what| body(ctx, what, ""))}
                 </div>
                 <Show when=move || m.all_open.get()>
-                    <AllProperties ctx=ctx what=what/>
+                    <AllProperties ctx=ctx what=main/>
                 </Show>
             </div>
         </aside>
@@ -234,7 +243,7 @@ fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
                         ..i
                     })
                 };
-                not_by_hand(ctx, words, shown)
+                not_by_hand(ctx, words, "", shown)
             });
             view! {
                 <span class="strip-kind" data-testid="manual-element" data-tag=p.tag.clone() title=p.el.shown().to_owned()>{t(p.kind.label())}</span>
@@ -293,7 +302,9 @@ fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
                 <span class="strip-saved-slot" role="status">{saved}</span>
                 <span class="strip-changes" class:unseen=none>
                     <button class="btn small ghost" data-testid="manual-discard" disabled=move || m.busy.get() || none()
-                        on:click=move |_| ctx.manual_discard()>{t(T::EditDiscard)}</button>
+                        aria-label=t(T::EditDiscard) data-tip=t(T::EditDiscard) on:click=move |_| ctx.manual_discard()>
+                        <span class="strip-wide">{t(T::EditDiscard)}</span><span class="strip-narrow">{icon(Glyph::Reset)}</span>
+                    </button>
                     <button class="btn small primary" data-testid="manual-save" data-count=count
                         disabled=move || !can_save(ctx) on:click=move |_| ctx.manual_save()>
                         <span class="strip-wide strip-sized">
@@ -315,16 +326,18 @@ fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
 }
 
 /// `words`: why the `element` cannot be changed by hand (#692, #705), and a
-/// button that asks the AI for it, as the page shows it at the press.
+/// button that asks the AI for it, as the page shows it at the press. `at`:
+/// put into the test ids of the copy in "All properties".
 fn not_by_hand(
     ctx: StudioCtx,
     words: T,
+    at: &'static str,
     element: impl Fn() -> Option<Inspected> + 'static,
 ) -> impl IntoView {
     view! {
-        <span class="strip-by-ai" role="alert" data-testid="manual-not-in-source">
+        <span class="strip-by-ai" role="alert" data-testid=format!("manual{at}-not-in-source")>
             <span class="strip-why" title=t(words)>{t(words)}</span>
-            <button class="btn small" data-testid="manual-ask-ai" on:click=move |_| {
+            <button class="btn small" data-testid=format!("manual{at}-ask-ai") on:click=move |_| {
                 if let (Some(file), Some(i)) = (ctx.active_untracked(), element()) {
                     ctx.ask_ai(&ask_for_element(&file, &i));
                 }
@@ -335,17 +348,28 @@ fn not_by_hand(
     }
 }
 
-fn body(ctx: StudioCtx, what: What) -> AnyView {
+/// [`not_by_hand`] of an element that the source does not have.
+fn by_hand_not(ctx: StudioCtx, i: Inspected, at: &'static str) -> impl IntoView + use<> {
+    let words = if i.text_only {
+        T::NotByHandText
+    } else {
+        T::NotByHandElement
+    };
+    not_by_hand(ctx, words, at, move || Some(i.clone()))
+}
+
+/// What the strip shows of the element picked, or why nothing. `at`: see
+/// [`not_by_hand`].
+fn body(ctx: StudioCtx, what: What, at: &'static str) -> AnyView {
     match what {
-        What::Nothing => view! { <p class="strip-message" data-testid="edit-hint">{t(T::EditHint)}</p> }.into_any(),
+        What::Nothing => view! { <p class="strip-message" data-testid=format!("edit{at}-hint")>{t(T::EditHint)}</p> }.into_any(),
         What::Reading => view! { <div class="skeleton strip-skeleton"></div> }.into_any(),
         What::Failed(why) => view! {
-            <p class="strip-message error-text" role="alert" data-testid="manual-read-error">{why}</p>
+            <p class="strip-message error-text" role="alert" data-testid=format!("manual{at}-read-error")>{why}</p>
         }
         .into_any(),
         What::NotByHand(i) => {
-            let words = if i.text_only { T::NotByHandText } else { T::NotByHandElement };
-            view! { <div class="strip-message">{not_by_hand(ctx, words, move || Some((*i).clone()))}</div> }.into_any()
+            view! { <div class="strip-message">{by_hand_not(ctx, *i, at)}</div> }.into_any()
         }
         What::Element(p) => view! {
             <div class="strip-controls" data-testid="manual-controls">
@@ -371,7 +395,8 @@ fn value_of(ctx: StudioCtx, el: &ElementName, prop: &str) -> String {
     ctx.tools.inspected.with(|i| {
         i.as_ref()
             .filter(|i| i.el == *el)
-            .and_then(|i| i.styles.get(prop).cloned())
+            .and_then(|i| i.styles.get(prop))
+            .map(|v| strip::rounded(v))
             .unwrap_or_default()
     })
 }
@@ -408,6 +433,29 @@ fn step_of(prop: &str) -> Option<f64> {
     }
 }
 
+/// The button pressed goes with what it did: the focus stays at its control,
+/// on the field of `prop`.
+fn focus_field_of(ev: &web_sys::MouseEvent, prop: &'static str) {
+    use wasm_bindgen::JsCast;
+    let control = ev
+        .target()
+        .and_then(|el| el.dyn_into::<web_sys::Element>().ok())
+        .and_then(|el| el.closest(".strip-control, .strip-prop").ok().flatten());
+    let Some(control) = control else { return };
+    request_animation_frame(move || {
+        let find = |css: &str| control.query_selector(css).ok().flatten();
+        // A size of two properties has one field, a choice its checked one.
+        let field = find(&format!(
+            "input[data-testid$=\"-{prop}\"], select[data-testid$=\"-{prop}\"]"
+        ))
+        .or_else(|| find("[role=radio][tabindex=\"0\"], input:not([type=color]), select"))
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(field) = field {
+            let _ = field.focus();
+        }
+    });
+}
+
 /// What a control says of its value, beside its name.
 fn note(
     ctx: StudioCtx,
@@ -436,18 +484,23 @@ fn note(
         })
     };
     let el = StoredValue::new(el.clone());
-    let force = move |_| {
+    let force = move |ev: web_sys::MouseEvent| {
         let el = el.get_value();
-        for prop in props {
+        let mut first = props[0];
+        for prop in props.iter().rev() {
             if let Some(o) = untrack(|| tried(ctx, &el, prop)).filter(|o| o.unfollowed) {
                 ctx.set_override(&el, prop, &format!("{} !important", o.value));
+                first = prop;
             }
         }
-        focus_testid_next_frame("tool-panel");
+        ctx.tools.manual.error.set(None);
+        focus_field_of(&ev, first);
     };
     view! {
         {move || (unfollowed.get() || refused.get()).then(|| view! {
-            <span class="strip-note warn" role="alert" data-testid="manual-not-changed">{icon(Glyph::Warning)}{t(T::EditNotChanged)}</span>
+            <span class="strip-note warn" role="alert" data-testid="manual-not-changed" title=t(T::EditNotChanged)>
+                {icon(Glyph::Warning)}<span class="strip-note-words">{t(T::EditNotChanged)}</span>
+            </span>
         })}
         {move || unfollowed.get().then(|| view! {
             <button class="strip-note strip-force" data-testid="manual-change-it" title=t(T::EditKeepsOld) on:click=force>{t(T::EditChangeIt)}</button>
@@ -828,7 +881,7 @@ fn picture_field(ctx: StudioCtx) -> impl IntoView {
 /// "All properties": below the four controls, or in their place in a narrow
 /// strip.
 #[component]
-fn AllProperties(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
+fn AllProperties(ctx: StudioCtx, what: Memo<Option<What>>) -> impl IntoView {
     let m = ctx.tools.manual;
     let content = move || {
         let view = m.view.get();
@@ -845,8 +898,14 @@ fn AllProperties(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
             }
             .into_any();
         }
-        let What::Element(p) = what.get() else {
-            return view! { <p class="empty small">{t(T::EditHint)}</p> }.into_any();
+        let p = match what.get() {
+            Some(What::Element(p)) => p,
+            // A narrow strip shows this in place of the controls: it says
+            // why there are no properties, as the controls do.
+            other => {
+                let why = other.map(|what| body(ctx, what, "-all"));
+                return view! { <div class="strip-narrow strip-why-none">{why}</div> }.into_any();
+            }
         };
         match view {
             View::Attributes => code_field(m.attrs, T::ManualAttributesJson, "manual-attributes", false).into_any(),
@@ -883,9 +942,9 @@ fn AllProperties(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
                 {choice(View::Html, T::ManualApplyHtml, "manual-view-html")}
                 {choice(View::Css, T::ExtractCss, "style-extract")}
                 <span class="spacer"></span>
-                <button class="icon-btn strip-narrow" data-testid="manual-delete-narrow" aria-label=t(T::Delete)
+                <button class="btn small ghost strip-narrow" data-testid="manual-delete-narrow"
                     disabled=move || m.busy.get() || !m.whole() on:click=move |_| ctx.manual_delete()>
-                    {icon(Glyph::Delete)}
+                    {icon(Glyph::Delete)}{t(T::Delete)}
                 </button>
             </div>
         </div>
@@ -931,9 +990,9 @@ fn prop_row(
                 {move || set.get().then(|| view! {
                     <button class="chip-x" title=t(T::ResetProp) aria-label=format!("{}: {}", t(T::ResetProp), t(name))
                         data-testid=format!("manual-style-reset-{prop}")
-                        on:click=move |_| {
+                        on:click=move |ev| {
                             ctx.reset_override(&back.get_value(), prop);
-                            focus_testid_next_frame("tool-panel");
+                            focus_field_of(&ev, prop);
                         }>
                         {icon(Glyph::Reset)}
                     </button>

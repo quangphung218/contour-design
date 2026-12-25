@@ -3455,7 +3455,10 @@
         // A side set after all sides stays when those go back.
         Object.keys(own).forEach(function (p) {
           var all = Object.keys(SIDES).filter(function (s) { return SIDES[s].indexOf(p) !== -1; })[0];
-          if (all && all === prop) applyOverride(el, p, own[p]);
+          if (!all || all !== prop) return;
+          // It was set over those: it goes back to what the page has.
+          own[p].was = [[p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]];
+          applyOverride(el, p, own[p]);
         });
       });
     } else {

@@ -9,9 +9,9 @@
 
 use super::api;
 use super::bridge;
-use super::preview_tools::{drop_sent, stepped_overrides, style_edits};
+use super::preview_tools::{drop_sent, rewritten, stepped_overrides, style_edits};
 use super::studio::StudioCtx;
-use crate::element_name::{ElementEdit, ElementName, Moved};
+use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
 use crate::manual_model::{self as mm, History, Step};
 use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override};
@@ -55,12 +55,83 @@ struct Sent {
     drafts: mm::Drafts,
 }
 
-/// Everything one Save writes.
+/// Everything one write of the strip sends, as it was at the press. Nothing
+/// of it is read again after a wait: another file or element may show by
+/// then. Only what the page and the source said since of these same styles is
+/// taken in ([`Tools::styles_answered`](super::preview_tools::Tools)).
 struct Batch {
+    file: String,
     edits: Vec<ElementEdit>,
     sent: Vec<Sent>,
     styles: Vec<Override>,
-    label: String,
+    /// New HTML of elements.
+    whole: Vec<ElementEdit>,
+    /// What the version is called; none: after what it holds.
+    label: Option<T>,
+}
+
+impl Batch {
+    /// One change of one element.
+    fn one(file: String, edit: ElementEdit, sent: Option<Sent>, label: T) -> Self {
+        Self {
+            file,
+            edits: vec![edit],
+            sent: sent.into_iter().collect(),
+            styles: Vec::new(),
+            whole: Vec::new(),
+            label: Some(label),
+        }
+    }
+
+    /// All of it, in the order it is written. An attribute may be `style`:
+    /// the styles tried come over it. HTML last: until then the places are
+    /// those of the page shown.
+    fn all(&self) -> Vec<ElementEdit> {
+        let mut all = self.edits.clone();
+        all.extend(style_edits(&self.styles));
+        all.extend(self.whole.iter().cloned());
+        all
+    }
+
+    fn label(&self) -> T {
+        let empty = (
+            self.edits.is_empty(),
+            self.styles.is_empty(),
+            self.whole.is_empty(),
+        );
+        self.label.unwrap_or(match empty {
+            (false, true, true) if self.edits.iter().all(|e| content_only(&e.edit)) => {
+                T::ManualApplyContent
+            }
+            (false, true, true) => T::ManualApplyAttributes,
+            (true, false, true) => T::ManualApplyStyle,
+            (true, true, false) => T::ManualApplyHtml,
+            _ => T::Edit,
+        })
+    }
+
+    /// Takes out the styles that the page does not follow: they are no
+    /// change. Returns them.
+    fn leave_out_unfollowed(&mut self) -> Vec<Override> {
+        let (out, styles) = std::mem::take(&mut self.styles)
+            .into_iter()
+            .partition(|o| o.unfollowed);
+        self.styles = styles;
+        out
+    }
+}
+
+/// What came of a [`Batch`].
+struct Written {
+    batch: Batch,
+    edits: Vec<ElementEdit>,
+    /// Styles that the page does not follow: not sent.
+    kept: Vec<Override>,
+    /// The load that the frame showed as they went.
+    load: String,
+    /// None: nothing was left to send.
+    res: Option<Result<SourceEditResponse, api::HttpError>>,
+    held: Held,
 }
 
 /// Why the panel has no fields for the picked element.
@@ -156,6 +227,8 @@ pub struct Manual {
     pub anew: RwSignal<u32>,
     pub history: RwSignal<History>,
     pub busy: RwSignal<bool>,
+    /// The file of the last write, undo or redo: the one written while `busy`.
+    written: StoredValue<String>,
     pub error: RwSignal<Option<Problem>>,
     // What is typed for the element picked.
     pub href: RwSignal<String>,
@@ -232,6 +305,7 @@ impl Manual {
             anew: RwSignal::new(0),
             history: RwSignal::new(History::default()),
             busy: RwSignal::new(false),
+            written: StoredValue::default(),
             error: RwSignal::new(None),
             href: RwSignal::new(String::new()),
             src: RwSignal::new(String::new()),
@@ -711,6 +785,12 @@ impl Manual {
         );
     }
 
+    /// Whether a write, undo or redo of `file` is not answered yet.
+    pub(super) fn writes(self, file: &str) -> bool {
+        self.busy.try_get_untracked() == Some(true)
+            && self.written.try_with_value(|f| f == file) == Some(true)
+    }
+
     /// The panel was drawn again: the focus, if it went to the page's body,
     /// goes back to the control it was on, or to "All properties" while that
     /// control is off. `last`: nothing more is drawn after this.
@@ -1069,8 +1149,13 @@ impl StudioCtx {
                     return;
                 }
                 // The user may have typed that text, and its write is on its
-                // way: no script did, so it is read again after that.
-                if waited || !res.as_ref().is_ok_and(|el| el.text_by_script) {
+                // way: no script did, so it is read again after that. The
+                // same while the strip writes this file and what was typed
+                // for the element seems another's: the strip changed it.
+                let again = res
+                    .as_ref()
+                    .is_ok_and(|el| el.text_by_script || (m.writes(&file) && m.doubts(el)));
+                if waited || !again {
                     break res;
                 }
                 waited = true;
@@ -1161,48 +1246,31 @@ impl StudioCtx {
     }
 
     /// Writes `batch` as one manual version and records it for undo; what it
-    /// holds is clean once it is saved. `after` hears whether it was written,
-    /// and whether its file is still shown.
+    /// holds is clean once it is saved. A write that does not come about says
+    /// so. `after` hears whether it was written, and whether its file is still
+    /// shown.
     fn manual_write(self, batch: Batch, after: impl FnOnce(bool, bool) + 'static) {
-        let Some(file) = self.active_untracked() else {
-            return;
-        };
         let m = self.tools.manual;
-        if batch.edits.is_empty() || m.busy.get_untracked() {
+        if m.busy.get_untracked() {
             return;
         }
         m.keep_focus();
         m.busy.set(true);
+        m.written.set_value(batch.file.clone());
         m.error.set(None);
         let tools = self.tools;
-        let Batch {
-            edits,
-            sent,
-            styles,
-            label,
-        } = batch;
-        let load = tools.frame_id();
+        let mut batch = batch;
         // A picture uploaded for an element and written now is the page's:
         // the server takes it in the same step as the write, so no release of
         // this page's drafts can delete it after.
         let claim: Vec<String> = m.uploaded.with_value(|u| {
             let put = |path: &str| {
-                let src = mm::relative_url(&file, path);
-                sent.iter().any(|s| s.drafts.src == src)
+                let src = mm::relative_url(&batch.file, path);
+                batch.sent.iter().any(|s| s.drafts.src == src)
             };
             u.iter().filter(|p| put(p)).cloned().collect()
         });
-        let to_send = ElementEdit::to_send(&edits);
-        let version_label = mm::version_label(&to_send, &label, self.shown_slide_untracked());
-        let mut req = SourceEditRequest {
-            file,
-            edits: to_send,
-            label: Some(version_label),
-            claim: claim.clone(),
-            held: Vec::new(),
-            page: None,
-        };
-        let file = req.file.clone();
+        let slide = self.shown_slide_untracked();
         let (base, session) = (self.base(), self.draft_session.get_value());
         // The write lands even if the Studio is left meanwhile; the strip
         // shows it only while the Studio is there. One that puts a draft's
@@ -1215,59 +1283,128 @@ impl StudioCtx {
             sends.update_value(|s| s.begin(&session));
         }
         let path = format!("{base}/source-edits");
-        let turn = tools.write_turn();
+        // The page did not say yet whether it follows a style: one it does
+        // not follow is no change. No turn meanwhile: a text typed as the
+        // page loaded is written before the page has its key.
+        let waits = batch.styles.iter().any(|o| o.asked);
+        let writes = tools.writes();
+        let turn = (!waits).then(|| writes.take());
+        let taken = claim.clone();
         let work = async move {
+            let turn = if let Some(turn) = turn {
+                turn
+            } else {
+                self.styles_answered(&batch.file, &mut batch.styles).await;
+                writes.take()
+            };
             turn.ready().await;
-            let held = self.held_places(&req.file);
-            req.held = held.to_send();
-            req.page = tools.shown_page();
-            let res = api::post::<_, SourceEditResponse>(&path, &req).await;
+            let kept = batch.leave_out_unfollowed();
+            let edits = batch.all();
+            let load = tools.frame_id();
+            let mut held = Held::default();
+            // A page that loads before the answer waits for it: it says how
+            // an element reads with its new HTML.
+            let answer = (!batch.whole.is_empty())
+                .then(|| tools.restoring())
+                .flatten();
+            let res = if edits.is_empty() {
+                None
+            } else {
+                held = self.held_places(&batch.file);
+                let to_send = ElementEdit::to_send(&edits);
+                let label = mm::version_label(&to_send, t(batch.label()), slide);
+                let shown = self.shows(&batch.file);
+                let req = SourceEditRequest {
+                    file: batch.file.clone(),
+                    edits: to_send,
+                    label: Some(label),
+                    claim: taken,
+                    held: held.to_send(),
+                    page: shown.then(|| tools.shown_page()).flatten(),
+                };
+                Some(api::post::<_, SourceEditResponse>(&path, &req).await)
+            };
             if holds && sends.try_update_value(|s| s.end(&session)) == Some(true) {
                 super::drafts::release(&base, &session);
             }
-            (res, held, turn)
+            let written = Written {
+                batch,
+                edits,
+                kept,
+                load,
+                res,
+                held,
+            };
+            (written, (turn, answer))
         };
-        self.tasks.spawn_then(work, move |(res, held, turn)| {
+        self.tasks.spawn_then(work, move |(written, turns)| {
+            let Written {
+                batch,
+                edits,
+                kept,
+                load,
+                res,
+                held,
+            } = written;
             // Another file shown meanwhile: the strip, its history and its
             // selection are that file's; only `file`'s kept drafts follow.
-            let shown = self.active_untracked().as_deref() == Some(file.as_str());
-            let ok = res.is_ok();
+            let file = &batch.file;
+            let shown = self.shows(file);
+            let ok = matches!(res, Some(Ok(_)));
+            let mut problem = None;
             match res {
-                Ok(r) => {
+                Some(Ok(r)) => {
                     // The image it took is the project's now: listed.
                     if holds {
                         self.refresh_files();
                     }
                     let moved = held.moved(&r.followed);
                     if shown {
-                        m.record(&label, &r, &edits, moved.clone());
+                        m.record(t(batch.label()), &r, &edits, moved.clone());
+                        tools.page_written(&r, &edits);
                     }
-                    tools.page_written(&r, &edits);
                     tools.saved(&r.file.path, r.version.version);
-                    m.wrote(&file, shown, &edits);
-                    self.follow_places(&file, &moved);
-                    for s in &sent {
-                        m.written(&file, shown, &s.el, s.part, &s.drafts);
+                    m.wrote(file, shown, &edits);
+                    self.follow_places(file, &moved);
+                    for s in &batch.sent {
+                        m.written(file, shown, &s.el, s.part, &s.drafts);
                     }
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
-                    self.styles_written(&file, shown, &styles, &load);
+                    self.styles_written(file, shown, &batch.styles, &load);
+                    tools.change_overrides(file, shown, |list| rewritten(list, &batch.whole));
                 }
-                Err(e) => {
-                    let problem = self.refused(&e, &edits);
-                    if shown {
-                        m.error.set(Some(problem));
-                    } else {
-                        self.notice.set(Some(problem.text));
-                    }
+                Some(Err(e)) => problem = Some(self.refused(&e, &edits, shown)),
+                None => {}
+            }
+            // The control of the element picked says so of its own style.
+            let unsaid = |o: &&Override| !ok || !m.in_fields(shown, &o.el);
+            if let Some(o) = kept.iter().find(unsaid).filter(|_| problem.is_none()) {
+                problem = Some(Problem {
+                    text: t(T::EditKeepsOld).to_owned(),
+                    of: (!m.in_fields(shown, &o.el)).then(|| (o.el.clone(), o.tag.clone())),
+                    retry: false,
+                });
+            }
+            if let Some(problem) = problem {
+                if shown {
+                    m.error.set(Some(problem));
+                } else {
+                    self.notice.set(Some(format!("{file}: {}", problem.text)));
                 }
             }
             after(ok, shown);
             m.busy.set(false);
-            drop(turn);
+            drop(turns);
             // Written: the element is read again.
             m.give_focus_back(!ok || m.selected.with_untracked(Option::is_none));
         });
+    }
+
+    /// Whether `file` is the one on screen now. Safe after an `await`.
+    pub(super) fn shows(self, file: &str) -> bool {
+        let active = self.tabs.try_with_untracked(|t| t.active.clone());
+        active.flatten().as_deref() == Some(file)
     }
 
     /// The styles `sent` are in the source of `file` now. The page showed load
@@ -1291,13 +1428,14 @@ impl StudioCtx {
         }
     }
 
-    /// What the refusal `e` of a write of `edits` says, and of which element.
-    fn refused(self, e: &api::HttpError, edits: &[ElementEdit]) -> Problem {
+    /// What the refusal `e` of a write of `edits` says, and of which element;
+    /// `shown`: their file is on screen.
+    fn refused(self, e: &api::HttpError, edits: &[ElementEdit], shown: bool) -> Problem {
         let m = self.tools.manual;
         let at = e.params.get("edit").and_then(|n| n.parse::<usize>().ok());
         let of = at
             .and_then(|at| edits.get(at))
-            .filter(|edit| edits.len() > 1 || !m.in_fields(true, &edit.el))
+            .filter(|edit| edits.len() > 1 || !m.in_fields(shown, &edit.el))
             .map(|edit| {
                 let tag = edit.edit.expect_tag.clone().unwrap_or_default();
                 (edit.el.clone(), tag)
@@ -1315,40 +1453,22 @@ impl StudioCtx {
     }
 
     /// Save: every change of the shown file in one write, so that one Undo
-    /// takes them all back.
+    /// takes them all back. What it writes is what there is at the press.
     pub(super) fn manual_save(self) {
         let m = self.tools.manual;
-        if m.busy.get_untracked() || self.active_untracked().is_none() {
-            return;
-        }
-        let waits = |l: &Vec<Override>| l.iter().any(|o| o.asked);
-        if !self.tools.overrides.with_untracked(waits) {
-            self.write_changes();
-            return;
-        }
-        // The page did not say yet whether it follows the last style: one it
-        // does not follow is no change.
-        m.keep_focus();
-        m.busy.set(true);
-        self.tasks
-            .spawn_then(self.tools.styles_answered(), move |()| {
-                m.busy.set(false);
-                self.write_changes();
-                m.give_focus_back(false);
-            });
-    }
-
-    fn write_changes(self) {
         let Some(file) = self.active_untracked() else {
             return;
         };
-        let m = self.tools.manual;
+        if m.busy.get_untracked() {
+            return;
+        }
         let mut edits = Vec::new();
         let mut whole = Vec::new();
         let mut sent = Vec::new();
         for (el, book, drafts) in m.typed_for(&file) {
             match book.edit(&drafts) {
-                Ok(None) => {}
+                // Typed otherwise, and the same: the source has it.
+                Ok(None) => m.written(&file, true, &el, mm::Part::Attributes, &drafts),
                 Ok(Some((edit, part))) => {
                     let edit = ElementEdit::new(el.clone(), edit);
                     if part == mm::Part::Html {
@@ -1379,24 +1499,16 @@ impl StudioCtx {
         whole.retain(|e| !lost(&e.el));
         sent.retain(|s| !lost(&s.el));
         styles.retain(|o| !lost(&o.el) && !html.contains(&o.el));
-        let label = match (edits.is_empty(), styles.is_empty(), whole.is_empty()) {
-            (false, true, true) if edits.iter().all(|e| content_only(&e.edit)) => {
-                T::ManualApplyContent
-            }
-            (false, true, true) => T::ManualApplyAttributes,
-            (true, false, true) => T::ManualApplyStyle,
-            (true, true, false) => T::ManualApplyHtml,
-            _ => T::Edit,
-        };
-        // An attribute may be `style`: the styles tried come over it. HTML
-        // last: until then the places are those of the page shown.
-        edits.extend(style_edits(&styles));
-        edits.extend(whole);
+        if edits.is_empty() && styles.is_empty() && whole.is_empty() {
+            return;
+        }
         let batch = Batch {
+            file,
             edits,
             sent,
             styles,
-            label: t(label).to_owned(),
+            whole,
+            label: None,
         };
         self.manual_write(batch, |_, _| {});
     }
@@ -1432,44 +1544,33 @@ impl StudioCtx {
         super::focus::focus_testid_next_frame("tool-panel");
     }
 
-    /// A picture just uploaded is written at once, alone: the other changes
-    /// wait for Save.
-    fn save_picture(self) {
+    /// A picture just uploaded for `el` of `file`, which is in the fields, is
+    /// written at once, alone: the other changes wait for Save.
+    fn save_picture(self, file: String, el: ElementName) {
         let m = self.tools.manual;
-        let Some(el) = m.selected.get_untracked() else {
-            return;
-        };
         let drafts = m.drafts();
         let edit = m.book.with_value(|b| b.picture(&drafts));
         let Some(edit) = edit.filter(|_| !m.doubt.get_untracked()) else {
             return;
         };
-        let batch = Batch {
-            edits: vec![ElementEdit::new(el.clone(), edit)],
-            sent: vec![Sent {
-                el,
-                part: mm::Part::Picture,
-                drafts,
-            }],
-            styles: Vec::new(),
-            label: t(T::ManualApplyContent).to_owned(),
+        let edit = ElementEdit::new(el.clone(), edit);
+        let sent = Sent {
+            el,
+            part: mm::Part::Picture,
+            drafts,
         };
+        let batch = Batch::one(file, edit, Some(sent), T::ManualApplyContent);
         self.manual_write(batch, |_, _| {});
     }
 
     pub(super) fn manual_delete(self) {
         let m = self.tools.manual;
-        let Some(mut edit) = self.manual_target() else {
+        let (Some(file), Some(mut edit)) = (self.active_untracked(), self.manual_target()) else {
             return;
         };
         edit.edit.remove = true;
         let picked = edit.el.clone();
-        let batch = Batch {
-            edits: vec![edit],
-            sent: Vec::new(),
-            styles: Vec::new(),
-            label: t(T::ManualDelete).to_owned(),
-        };
+        let batch = Batch::one(file, edit, None, T::ManualDelete);
         self.manual_write(batch, move |ok, shown| {
             // What was typed for it goes with it.
             if ok && m.in_fields(shown, &picked) {
@@ -1481,34 +1582,49 @@ impl StudioCtx {
 
     /// Restores the version before (`undo`) or after the last step.
     pub(super) fn manual_history(self, undo: bool) {
+        if let Some(file) = self.active_untracked() {
+            self.history_of(file, undo);
+        }
+    }
+
+    /// [`Self::manual_history`] of `file`, the one shown at the press.
+    pub(super) fn history_of(self, file: String, undo: bool) {
         let m = self.tools.manual;
-        if self.active_untracked().is_none() || m.busy.get_untracked() {
+        if m.busy.get_untracked() {
             return;
         }
         m.keep_focus();
         m.busy.set(true);
+        m.written.set_value(file.clone());
         m.error.set(None);
         // A text typed in the page just now is the last step: it first. The
         // press may be handled before the messages that tell of it: they
         // came before this timer, so they are read by then.
-        if self.after_typing(undo) {
+        if self.after_typing(&file, undo) {
             return;
         }
         self.tasks
             .spawn_then(gloo_timers::future::TimeoutFuture::new(0), move |()| {
-                if !self.after_typing(undo) {
-                    self.restore_step(undo);
+                if !self.after_typing(&file, undo) {
+                    self.restore_step(file, undo);
                 }
             });
     }
 
-    /// [`Self::manual_history`], no text being typed.
-    fn restore_step(self, undo: bool) {
+    /// [`Self::history_of`], no text being typed.
+    fn restore_step(self, file: String, undo: bool) {
         let m = self.tools.manual;
-        let Some(file) = self.active_untracked() else {
+        // Another file shown since the press: its history came in place of
+        // this one's. Said, as the press did nothing.
+        let left = move |file: &str| {
             m.busy.set(false);
-            return;
+            let why = tf(T::ManualHistoryFailed, &[file]);
+            self.notice.set(Some(why));
         };
+        if !self.shows(&file) {
+            left(&file);
+            return;
+        }
         let tools = self.tools;
         let turn = tools.write_turn();
         let base = self.base();
@@ -1544,7 +1660,8 @@ impl StudioCtx {
                 .history
                 .try_with_untracked(|h| if undo { h.to_undo() } else { h.to_redo() }.cloned())
                 .flatten()
-                .filter(|_| self.active_untracked().as_deref() == Some(file.as_str()))?;
+                .filter(|_| self.shows(&file));
+            let Some(step) = step else { return Err(file) };
             let moves = step.moves(undo);
             let (to, expect) = if undo {
                 (step.before, step.after)
@@ -1568,16 +1685,24 @@ impl StudioCtx {
             let answer = tools.restoring();
             let res = api::post::<_, RestoreVersionResponse>(&url, &req).await;
             let res = res.map(|r| (held.moved(&r.followed), r));
-            Some((file, step.texts, moves, res, (turn, answer)))
+            Ok((file, step.texts, moves, res, (turn, answer)))
         };
         self.tasks.spawn_then(work, move |done| {
-            let Some((file, texts, moves, res, turn)) = done else {
-                m.busy.set(false);
-                m.give_focus_back(true);
-                return;
+            let (file, texts, moves, res, turn) = match done {
+                Ok(done) => done,
+                Err(file) => {
+                    // Shown still: there was no step.
+                    if self.shows(&file) {
+                        m.busy.set(false);
+                    } else {
+                        left(&file);
+                    }
+                    m.give_focus_back(true);
+                    return;
+                }
             };
             // Another file shown meanwhile: the history is that file's.
-            let shown = self.active_untracked().as_deref() == Some(file.as_str());
+            let shown = self.shows(&file);
             match res {
                 // The fields follow the restored source on its read,
                 // except what was typed and not applied.
@@ -1643,7 +1768,7 @@ impl StudioCtx {
                     });
                     let shown = self.active_untracked();
                     if m.take_upload(&page, shown.as_deref(), &picked, src) {
-                        self.save_picture();
+                        self.save_picture(page, picked);
                     }
                     // Nothing to write: the element went, or is not picked.
                     m.give_focus_back(false);

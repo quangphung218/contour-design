@@ -239,6 +239,21 @@ pub fn side(align: &str, rtl: bool) -> &str {
     }
 }
 
+/// A value the page computed (`56.0781px`), with two decimals at most in each
+/// of its numbers. One that is not all numbers and `px` stays as it is.
+#[must_use]
+pub fn rounded(value: &str) -> String {
+    let short = |part: &str| {
+        let (n, unit) = part.strip_suffix("px").map_or((part, ""), |n| (n, "px"));
+        let n: f64 = n.parse().ok().filter(|n: &f64| n.is_finite())?;
+        // Not `-0`.
+        let n = (n * 100.0).round() / 100.0 + 0.0;
+        Some(format!("{n}{unit}"))
+    };
+    let parts: Option<Vec<String>> = value.split_whitespace().map(short).collect();
+    parts.map_or_else(|| value.to_owned(), |p| p.join(" "))
+}
+
 /// `value` without the `!important` of "Change it".
 #[must_use]
 pub fn plain_value(value: &str) -> &str {
@@ -423,6 +438,24 @@ mod tests {
         assert_eq!(plain_value("red"), "red");
         assert_eq!(plain_value("important"), "important");
         assert_eq!(plain_value("Được rồi nhé bạn"), "Được rồi nhé bạn");
+    }
+
+    #[test]
+    fn a_computed_value_shows_two_decimals_at_most() {
+        for (value, shown) in [
+            ("56.0781px", "56.08px"),
+            ("12px", "12px"),
+            ("0.333333", "0.33"),
+            ("-0.001px", "0px"),
+            ("28.125px 40px 9.5px 40.999px", "28.13px 40px 9.5px 41px"),
+            ("", ""),
+            ("normal", "normal"),
+            ("inf", "inf"),
+            ("calc(100% - 3.14159px)", "calc(100% - 3.14159px)"),
+            ("rgba(1, 2, 3, 0.123456)", "rgba(1, 2, 3, 0.123456)"),
+        ] {
+            assert_eq!(rounded(value), shown, "{value}");
+        }
     }
 
     #[test]
