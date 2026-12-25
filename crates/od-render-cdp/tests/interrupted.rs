@@ -300,8 +300,8 @@ async fn a_page_that_goes_while_it_loads_is_not_exported_blank() {
     export(&pages, true).await;
 }
 
-/// What a timer showed while the page loaded, here for a picture that takes
-/// 1.2 s, is there when the page is loaded again. It was held then if its
+/// What a timer showed before the wait, here while a picture takes 1.2 s to
+/// load, is there when the page is loaded again. It was held then if its
 /// delay was over 250 ms, and the content was missing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_page_has_what_its_timers_showed_as_it_loaded() {
@@ -332,6 +332,27 @@ async fn a_lost_page_has_what_its_timers_showed_as_it_loaded() {
         (
             "400 ms, left by a timer",
             shown("setTimeout(show, 400)", timed),
+        ),
+        (
+            "a script as a string",
+            shown("window.show = show; setTimeout('show()', 400)", scrolled),
+        ),
+        (
+            "no delay",
+            shown("setTimeout(show, 400); setTimeout(() => {}, Infinity)", scrolled),
+        ),
+        // The page has loaded by then: it is the export that waits.
+        (
+            "a lazy picture",
+            shown("setTimeout(show, 400)", scrolled)
+                .replace("<img src", "<img loading=lazy style=margin-top:4000px src"),
+        ),
+        (
+            "a picture added on load",
+            shown("setTimeout(show, 400)", scrolled).replace(
+                "document.write('<img src=red-slower.png>');",
+                "addEventListener('load', () => document.body.append(Object.assign(new Image(), { src: 'red-slower.png' })));",
+            ),
         ),
     ];
     let pages: Vec<_> = pages.iter().map(|(n, s)| (*n, s.as_str())).collect();

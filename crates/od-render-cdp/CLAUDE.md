@@ -116,7 +116,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     marks the page as it has loaded, and `is_on_its_page` looks for the mark at the end: between two steps it may go
     without an error.
     The second time the page's timers run for 250 ms of their own delays (`script::plain_timers`), or they take the page
-    away again on a busy computer. Those that had run by the end of the first load (`ran` in `watch.js`) run too, or what
+    away again on a busy computer. Those that had run before the wait (`ran` in `watch.js`) run too, or what
     they show is missing; if the page is lost again, a last go holds them. Each slide shown has as long again (`script::RENEW_TIMERS`). Our own scripts take
     their timer from `script::TIMERS`. A page that leaves the second time too, as it loads, fails with that reason. A browser that quit still
     fails. Open a new still export through `CdpRenderer::still`, and handle no lost page in a step of its own.

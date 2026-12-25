@@ -110,6 +110,11 @@ pub struct Step {
 /// wants to know that an export does not wait for ever counts them: how long
 /// they take together says how busy the computer is.
 pub async fn steps_of<T>(export: impl Future<Output = T>) -> (T, Vec<Step>) {
+    // While `log` is the only subscriber, `tracing` asks the one of the thread
+    // that logs a line first whether it is wanted, and keeps the answer: that
+    // of another test has none. With two it asks all of them.
+    static ANOTHER: OnceLock<tracing::Dispatch> = OnceLock::new();
+    ANOTHER.get_or_init(|| tracing::Dispatch::new(Steps::default()));
     let log = Steps::default();
     let steps = Arc::clone(&log.0);
     let given = export.with_subscriber(log).await;

@@ -123,7 +123,8 @@ const PLAIN_TIMERS: &str = r"(() => {
     const original = window[name].bind(window);
     own[name] = original;
     window[name] = { [name](fn, delay, ...args) {
-      const ms = Math.max(0, Number(delay) || 0);
+      // As the browser reads it: `Infinity` is 0.
+      const ms = Math.max(0, Number(delay) | 0);
       const last = until;
       let due = time + ms;
       return original(() => {
@@ -160,14 +161,20 @@ const WATCHES: &str = r"function odWatches() {
   }";
 
 /// Marks the document that has loaded, and gives its URL.
-///
-/// `ran`: when, by the delays, the last timer was due that has run so far, in
-/// any frame ([`watch`]).
+/// With `ran`, as [`ran`] gives it.
 pub fn mark_here() -> String {
     format!(
-        "(() => {{\n{WATCHES}\nwindow[Symbol.for('od.here')] = true;\nreturn {{ url: location.href, ran: Math.max(0, ...odWatches().map((w) => w.ran)) }};\n}})()"
+        "((window[Symbol.for('od.here')] = true), {{ url: location.href, ran: {} }})",
+        ran()
     )
 }
+
+/// When, by the delays, the last timer was due that has run so far, in any
+/// frame ([`watch`]): a whole number of ms.
+pub fn ran() -> String {
+    format!("(() => {{\n{WATCHES}\nreturn Math.max(0, ...odWatches().map((w) => w.ran));\n}})()")
+}
+
 /// Whether the document is the one [`mark_here`] marked.
 pub const IS_HERE: &str = "window[Symbol.for('od.here')] === true";
 

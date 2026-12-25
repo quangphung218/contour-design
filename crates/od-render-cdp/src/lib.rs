@@ -52,7 +52,7 @@ use od_export::{
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -512,10 +512,9 @@ impl CdpRenderer {
     /// before the wait began ([`Session::step`]), or before it had loaded: on
     /// a busy computer the same timer comes first. Its timers are held the second time
     /// ([`script::plain_timers`]), or they would take it away again: those that
-    /// had run by the time it had loaded run once more, or what they show is
-    /// missing. If it is lost all the same, it is loaded a last time with
-    /// fewer. All together take at most [`RESCUE_LIMIT`] from the start of the
-    /// wait. A
+    /// had run before the wait run once more, or what they show is missing. If
+    /// it is lost all the same, it is loaded a last time with fewer. All
+    /// together take at most [`RESCUE_LIMIT`] from the start of the wait. A
     /// browser that quit fails the export as ever.
     async fn still<T, F>(
         &self,
@@ -538,7 +537,7 @@ impl CdpRenderer {
         }
         let since = s.waiting_since.get().or(s.lost_since.get()).copied();
         let is_gone = s.lease.warm().gone.load(Ordering::Acquire);
-        let ran = s.ran.get().copied().unwrap_or_default();
+        let ran = s.ran.load(Ordering::Relaxed);
         s.close().await;
         let (Err(error), Some(since), false) = (&result, since, is_gone) else {
             return result;
@@ -836,9 +835,9 @@ struct Session {
     /// as the page had gone elsewhere under it, or it did not load at all
     /// ([`Session::has_loaded_its_page`]).
     lost_since: OnceLock<std::time::Instant>,
-    /// Which timers the page had run once it had loaded
-    /// ([`script::mark_here`]); empty if it was gone by then.
-    ran: OnceLock<u64>,
+    /// Which timers the page had run before the wait for late content
+    /// ([`script::ran`]), as far as it was there; 0 before.
+    ran: AtomicU64,
     tab: Tab,
     /// What every tab of it may load.
     allowed: Allowed,
@@ -1322,7 +1321,7 @@ impl Session {
             purpose,
             waiting_since: OnceLock::new(),
             lost_since: OnceLock::new(),
-            ran: OnceLock::new(),
+            ran: AtomicU64::new(0),
             width: target.width.max(1),
             height: target.height.max(1),
             lease,
@@ -1630,16 +1629,19 @@ impl Session {
             .as_str()
             .is_none_or(|url| same_file_url(&bare(url), &self.allowed.page))
         {
-            // A delay may be a fraction.
-            let ran = here["ran"].as_f64().unwrap_or_default().ceil();
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            self.ran.get_or_init(|| ran as u64);
+            self.note_ran(&here["ran"]);
             return Ok(());
         }
         self.lost_since.get_or_init(std::time::Instant::now);
         Err(RenderError::Failed(
             "the page goes to another one while it loads; export that one, or take the change of page out of this one's script".to_owned(),
         ))
+    }
+
+    /// Notes how far the page's timers had run, as [`script::ran`] says it.
+    fn note_ran(&self, ran: &Value) {
+        let ran = ran.as_u64().unwrap_or_default();
+        self.ran.fetch_max(ran, Ordering::Relaxed);
     }
 
     /// Whether the session's tab still has the page it has loaded, as
@@ -1786,6 +1788,12 @@ impl Session {
         let info = self.settle_in(tab, script::Animations::Finish).await?;
         let is_whole = mode != DeckMode::Page && info.slides > 0 && !info.builds;
         let is_plain = matches!(self.purpose, Purpose::Plain { .. });
+        if !is_plain {
+            // Settling waits for pictures: more timers ran meanwhile.
+            let js = script::ran();
+            let ran = self.eval_in(&tab.page, "looking at the page's timers", &js);
+            self.note_ran(&ran.await?);
+        }
         if is_plain || (is_whole && !waited) {
             return Ok(Settled {
                 info,

@@ -17,7 +17,7 @@
   // began or last added something: a clock adds nothing.
   const PATIENCE = 2500;
 
-  const { MutationObserver, MessageChannel, Promise, Reflect, Map, WeakMap, Set, Math, Number } = window;
+  const { eval: runScript, String, MutationObserver, MessageChannel, Promise, Reflect, Map, WeakMap, Set, Math, Number } = window;
   const now = performance.now.bind(performance);
   const native = {
     now,
@@ -74,7 +74,11 @@
     const original = window[name];
     if (typeof original !== 'function') return;
     window[name] = { [name](fn, ...rest) {
-      if (typeof fn !== 'function') return Reflect.apply(original, window, arguments);
+      if (typeof fn !== 'function') {
+        if (map !== timers) return Reflect.apply(original, window, arguments);
+        const script = fn;
+        fn = () => runScript(String(script));
+      }
       let entry;
       const extra = map === timers ? rest.slice(1) : null;
       const id = original.call(window, (...given) => {
@@ -85,13 +89,17 @@
       return id;
     } }[name];
   };
-  const msOf = (delay) => Math.max(0, Number(delay) || 0);
+  // As the browser reads it: `Infinity` is 0.
+  const msOf = (delay) => Math.max(0, Number(delay) | 0);
   once('setTimeout', timers, msOf);
   once('requestAnimationFrame', frames, () => 0);
   once('requestIdleCallback', idles, () => 0);
   const setEvery = window.setInterval;
   window.setInterval = { setInterval(fn, delay, ...args) {
-    if (typeof fn !== 'function') return Reflect.apply(setEvery, window, arguments);
+    if (typeof fn !== 'function') {
+      const script = fn;
+      fn = () => runScript(String(script));
+    }
     let entry;
     const id = setEvery.call(window, () => {
       entry.first = false;
