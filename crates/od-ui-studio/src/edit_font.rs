@@ -114,7 +114,7 @@ fn font_menu(
                 style:font-family=family.then(|| value.get_value())
                 on:mouseenter=move |_| look.run(Look::Enter) on:mousemove=move |_| look.run(Look::Move) on:mouseleave=move |_| look.run(Look::Leave)
                 on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur)) on:click=move |_| value.with_value(|v| choose(props, v))>
-                {name}
+                <span class="truncate">{name}</span>
             </button>
         }
     };
