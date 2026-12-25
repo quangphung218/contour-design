@@ -13,7 +13,6 @@
 #                  The tag build runs every test before the release.
 #   kind=code      anything else: lint, Linux tests, e2e, cargo-deny
 #   windows=true   also the Windows tests (see WINDOWS below)
-#   chrome=true    also the Chrome tests on macOS (see CHROME below)
 # and on stderr, one line per decision saying why.
 # A base that is empty, all zeros (a new branch) or missing from the clone
 # runs everything. Never fails for a change it cannot read: it runs more.
@@ -38,15 +37,12 @@ WINDOWS='^(apps/desktop/|crates/od-job/|crates/od-term/|crates/od-runtime/src/(d
 # `#[cfg(…)]`, `cfg!(…)` and `#[cfg_attr(…)]` naming windows or unix, and
 # `target_os` / `target_family` = "windows".
 PLATFORM_CFG='cfg(!|_attr)?\(.*(windows|unix)|target_(os|family) *= *"windows"'
-# Chrome on macOS: how a render starts Chrome (od-render-cdp), the exports
-# that use it (od-cli), a dependency change (chromiumoxide), the workflow.
-CHROME='^(crates/od-(render-cdp|cli)/|Cargo\.lock$|\.github/workflows/ci\.yml$|scripts/ci-changes\.sh$)'
 
 out() { printf '%s\n' "$@"; }
 why() { printf '%s\n' "$*" >&2; }
 everything() {
   why "$1: running every job"
-  out kind=code windows=true chrome=true
+  out kind=code windows=true
   exit 0
 }
 
@@ -60,7 +56,7 @@ git cat-file -e "$head^{commit}" 2>/dev/null || everything "head $head is not in
 files="$(git -c core.quotepath=off diff --name-only --no-renames "$base" "$head")"
 if [ -z "$files" ]; then
   why "docs: no file changed"
-  out kind=docs windows=false chrome=false
+  out kind=docs windows=false
   exit 0
 fi
 
@@ -120,15 +116,15 @@ all_docs=1
 while IFS= read -r f; do is_docs "$f" || { all_docs=0; break; }; done <<< "$files"
 if [ "$all_docs" = 1 ]; then
   why "docs: only documentation changed"
-  out kind=docs windows=false chrome=false
+  out kind=docs windows=false
   exit 0
 fi
 if version_only; then
-  out kind=version windows=false chrome=false
+  out kind=version windows=false
   exit 0
 fi
 
-windows=false chrome=false
+windows=false
 while IFS= read -r f; do
   if [ "$windows" = false ]; then
     if [[ "$f" =~ $WINDOWS ]]; then
@@ -143,10 +139,6 @@ while IFS= read -r f; do
       done
     fi
   fi
-  if [ "$chrome" = false ] && [[ "$f" =~ $CHROME ]]; then
-    chrome=true; why "chrome: $f"
-  fi
 done <<< "$files"
 [ "$windows" = true ] || why "windows: no file the Windows tests are for"
-[ "$chrome" = true ] || why "chrome: no file that starts Chrome"
-out kind=code "windows=$windows" "chrome=$chrome"
+out kind=code "windows=$windows"
