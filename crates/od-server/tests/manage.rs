@@ -458,6 +458,20 @@ async fn fake_provider() -> (String, Arc<Mutex<Vec<String>>>) {
                         .unwrap_or_default()
                         .to_owned();
                     log.lock().unwrap().push(auth.clone());
+                    // Gemini's answer to a wrong key, and Anthropic's to an
+                    // empty account: the status does not tell them (#706).
+                    if auth == "Bearer sk-gemini" {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            r#"[{"error":{"code":400,"message":"Please pass a valid API key","status":"INVALID_ARGUMENT"}}]"#.to_owned(),
+                        );
+                    }
+                    if auth == "Bearer sk-empty" {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            r#"{"error":{"type":"billing_error","message":"Your credit balance is too low"}}"#.to_owned(),
+                        );
+                    }
                     if auth != "Bearer sk-good" {
                         return (
                             StatusCode::UNAUTHORIZED,
@@ -522,6 +536,19 @@ async fn byok_test_and_models_never_send_the_saved_key_elsewhere() {
     .await;
     assert_eq!(r["kind"], "auth_failed");
     assert_eq!(r["detail"], "bad key");
+    for (key, kind, detail) in [
+        ("sk-gemini", "auth_failed", "Please pass a valid API key"),
+        (
+            "sk-empty",
+            "out_of_credit",
+            "Your credit balance is too low",
+        ),
+    ] {
+        let r =
+            test(json!({"mode": "provider", "protocol": "openai", "baseUrl": base, "apiKey": key}))
+                .await;
+        assert_eq!((&r["kind"], &r["detail"]), (&json!(kind), &json!(detail)));
+    }
     assert!(!tested().await, "a failed test is no setup step");
     let r = test(json!({"mode": "provider", "protocol": "openai", "baseUrl": base, "apiKey": "sk-good", "model": "m"})).await;
     assert_eq!(

@@ -19,6 +19,7 @@
 //   wraps, rewrites), the element written is the one pressed, or none and the
 //   panel says so (#704, #705); a request to the AI tells equal texts apart
 //   (#707);
+// - the swatch shows the colour of the page, however it is written (#709);
 // - in the smallest window the panel lies beside the page, and no text of it
 //   is cut (vi, en), light and dark.
 //
@@ -330,6 +331,39 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
 }
 
 const CASES = {
+  /** The swatch shows the colour of the page, however it is written (#709). */
+  async swatch(s) {
+    s.write('index.html', s.file().replace('.card{', ':root{--brand:#0a7d3b}#title{transition:color 3s,background-color 3s}.card{'));
+    await until(async () => (await s.css('#title', 'transition-duration')).includes('3s'), 'the new page');
+    await s.edit();
+    await s.pick('#title', 'h1');
+    for (const prop of ['color', 'background-color']) {
+      const swatch = s.id(`manual-style-${prop}-picker`);
+      const shows = (typed, want) => until(async () => {
+        const clear = /\btransparent\b/.test(await swatch.getAttribute('class'));
+        const now = clear ? 'transparent' : await swatch.inputValue();
+        return now === want || now;
+      }, `${prop}: ${typed} shown as ${want}`);
+      for (const [typed, want] of [
+        ['#fc0', '#ffcc00'], ['#0000ff', '#0000ff'], ['#0f08', '#00ff00'], ['#12345680', '#123456'],
+        ['red', '#ff0000'], ['rgb(0, 128, 0)', '#008000'], ['hsl(240 100% 50%)', '#0000ff'],
+        ['transparent', 'transparent'], ['var(--brand)', '#0a7d3b'], ['oklch(1 0 0)', '#ffffff'],
+        ['oklch(0 0 0)', '#000000'], ['color(srgb 1 0.8 0)', '#ffcc00'],
+        // Not a colour: the page stays as it was, and so does the swatch.
+        ['no-such-colour', '#ffcc00'],
+      ]) {
+        await s.style(prop, typed);
+        await shows(typed, want);
+        assert.equal(await s.id(`manual-style-${prop}`).inputValue(), typed, 'the field keeps what was typed');
+      }
+      // The picker goes on from there, and Reset takes the first colour back.
+      await swatch.fill('#336699');
+      await shows('the picker', '#336699');
+      await s.id(`manual-style-reset-${prop}`).click();
+      await shows('Reset', prop === 'color' ? '#111111' : 'transparent');
+    }
+  },
+
   /** One click: picked at once, Style first, the layers closed. */
   async click(s) {
     await s.edit();
@@ -2567,6 +2601,30 @@ async function small(browser, name) {
       await until(() => seen(id), `${at}: ${id} in reach of the wheel`, 5000);
     }
     await s.page.screenshot({ path: `${OUT}edit-failed-footer-${name}-${width}.png` });
+    // Undo of a step is refused down there, beside a text that failed again:
+    // the reason comes at the top of the panel.
+    await s.id('text-edit-discard').click();
+    await s.id('text-edit-failed').waitFor({ state: 'detached' });
+    await s.frame.locator('#title', { hasText: 'The agent has it' }).waitFor();
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-apply-style').click();
+    await until(async () => s.file().includes('rgb(1, 2, 3)'), `${at}: the step`);
+    await s.settled();
+    await s.retype('#title');
+    await s.page.keyboard.type('Mine');
+    s.write('index.html', s.file().replace('The agent has it', 'The agent again'));
+    await s.page.keyboard.press('Enter');
+    await s.id('text-edit-failed').waitFor();
+    await s.id('manual-undo').scrollIntoViewIfNeeded();
+    await s.page.route(/\/restore$/, (route) => route.fulfill({ status: 500, json: { error: { code: 'INTERNAL', message: 'refused' } } }));
+    await s.id('manual-undo').click();
+    await s.id('manual-error').waitFor();
+    await until(() => seen('manual-error'), `${at}: manual-error in view`, 5000);
+    await s.page.screenshot({ path: `${OUT}edit-refused-undo-${name}-${width}.png` });
+    const room = (await s.id('manual-edit-panel').boundingBox()).height;
+    assert.ok(room >= 96, `${at}: ${room} px left for the tab`);
     await s.context.close();
   }
 }

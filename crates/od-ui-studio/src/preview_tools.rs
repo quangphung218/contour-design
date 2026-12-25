@@ -941,17 +941,37 @@ pub fn is_transparent(css: &str) -> bool {
         .is_some_and(|a| a == 0.0)
 }
 
+/// The colour the page shows for the Style tab row whose swatch is `testid`
+/// (`manual-style-<property>-picker`), if the bridge said it.
+fn page_color(i: &Inspected, testid: &str) -> Option<String> {
+    let prop = testid
+        .strip_prefix("manual-style-")?
+        .strip_suffix("-picker")?;
+    i.colors.get(prop).cloned()
+}
+
 /// The color input of a Style tab row: the color as hex, or
 /// a checkerboard when it is transparent (a black swatch read as black).
+/// `shown` is what the row's field says, which may be typed (`red`,
+/// `var(--accent)`), so the swatch goes by the colour of the page (#709).
 pub fn color_swatch<F: Fn(String) + 'static>(
     shown: &str,
     testid: String,
     on_pick: F,
 ) -> impl IntoView + use<F> {
-    let clear = is_transparent(shown);
-    let hex = rgb_to_hex(shown)
-        .filter(|_| !clear)
-        .unwrap_or_else(|| "#ffffff".to_owned());
+    let page = use_context::<StudioCtx>().and_then(|ctx| {
+        let inspected = ctx.tools.inspected;
+        inspected.with_untracked(|i| page_color(i.as_ref()?, &testid))
+    });
+    let color = page.as_deref().unwrap_or(shown);
+    let clear = is_transparent(color);
+    let hex = if color.starts_with('#') {
+        color.to_owned()
+    } else {
+        rgb_to_hex(color)
+            .filter(|_| !clear)
+            .unwrap_or_else(|| "#ffffff".to_owned())
+    };
     view! {
         <input
             type="color"
@@ -3630,6 +3650,23 @@ mod tests {
         assert_eq!(rgb_to_hex("rgb(1 2 3 / 50%)").as_deref(), Some("#010203"));
         assert_eq!(rgb_to_hex("transparent"), None);
         assert_eq!(rgb_to_hex("rgb(1, 2)"), None);
+    }
+
+    /// The swatch of a row is the colour the page shows (#709), and that of
+    /// its own property.
+    #[test]
+    fn a_swatch_takes_the_colour_of_the_page() {
+        let i: Inspected = serde_json::from_value(serde_json::json!({
+            "selector": "h1",
+            "overrides": {"color": "red"},
+            "colors": {"color": "#ff0000", "background-color": "transparent"},
+        }))
+        .unwrap();
+        let of = |testid| page_color(&i, testid);
+        assert_eq!(of("manual-style-color-picker").as_deref(), Some("#ff0000"));
+        let back = of("manual-style-background-color-picker");
+        assert_eq!(back.as_deref(), Some("transparent"));
+        assert_eq!(of("manual-style-border-color-picker"), None);
     }
 
     #[test]

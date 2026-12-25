@@ -401,6 +401,8 @@
   // Arrow presses in a row that bring the target no closer (steps inside a
   // slide, or a deck that jumps over the target) before the bridge stops.
   var MAX_STUCK = 20;
+  // The longest smooth scroll that is waited for (`waitRest`).
+  var SCROLL_MS = 1500;
   // What this deck showed of itself: `hears`, a key moved it; by kind of
   // key (`arrow`, `edge`), `tried` in full and the longest time a move
   // took (`speed`); `noEdge`, Home and End had their time and did nothing;
@@ -409,6 +411,12 @@
   var keyed = { hears: false, tried: {}, speed: {}, locks: false, still: {} };
   // When the deck last moved, or got a key that may keep it busy.
   var movedAt = 0;
+  // A deck may keep its own slide number (`i++` on an arrow) and not see that
+  // the page was scrolled (#708). `at`: the slide the bridge's keys left it
+  // on, null when that is not known. A key of the user does not change it: most
+  // move no deck (Shift, a copy), and after one that does, the arrows find the
+  // way from the slide that shows. `counts`: it was seen to go on from its own number.
+  var own = { at: null, counts: false };
   var driving = 0;
   // `od:slide` commands move the deck one after the other: `moving` is the
   // one doing so, `moves` those that wait, `owed` those to answer once the
@@ -707,6 +715,33 @@
     });
   }
 
+  // Waits until `el` holds still on the screen, or `over(index)`.
+  function waitRest(el, over, then) {
+    var still = 0;
+    var last = null;
+    waitFor(function (idx) {
+      var r = el.getBoundingClientRect();
+      var now = r.left + ' ' + r.top;
+      still = now === last ? still + 1 : 0;
+      last = now;
+      return still >= 10 || over(idx);
+    }, SCROLL_MS, then);
+  }
+
+  // Presses arrows, all in one go, until the deck's own number is `target`:
+  // only the scroll of the last one is seen. One arrow away and one back
+  // when the number is there already, and the page is not.
+  function countTo(target, count) {
+    var n = target - own.at;
+    if (n === 0) {
+      var up = target + 1 < count;
+      pressKey(up ? 'ArrowRight' : 'ArrowLeft');
+      pressKey(up ? 'ArrowLeft' : 'ArrowRight');
+    }
+    for (var i = Math.abs(n); i > 0; i--) pressKey(n > 0 ? 'ArrowRight' : 'ArrowLeft');
+    own.at = target;
+  }
+
   // Home or End, when it is the target or, on a deck that takes one key at
   // a time (`busy`), the shorter way there.
   function edgeKey(cur, target, count, busy) {
@@ -743,7 +778,53 @@
     var stuck = 0;
     var began = Date.now();
     var quietSince = began;
-    press();
+    // The deck's number was brought to the target once in this command.
+    var counted = false;
+    if (own.at === null) own.at = activeIndex();
+    if (own.counts && own.at !== activeIndex() && activeIndex() !== target) recount();
+    else press();
+
+    // Brings the deck's own number to the target, and the page with it.
+    // Where that does not work out, the arrows go on one by one from the
+    // slide that shows, to the target: `oneStep` holds no more.
+    function recount() {
+      var from = activeIndex();
+      counted = true;
+      oneStep = false;
+      countTo(target, count);
+      // On the target already it may be on its way past it.
+      waitFor(function (idx) {
+        return idx !== from || idx === target || move.over;
+      }, STEP_TIMEOUT_MS, function () {
+        waitRest(slides()[target], function () {
+          return move.over;
+        }, function (idx) {
+          own.at = move.over ? null : idx;
+          movedAt = quietSince = Date.now();
+          press();
+        });
+      });
+    }
+
+    // An arrow moved the page from slide `cur`, where the deck's own number
+    // was another (`own.at`): did the deck go on from the slide that showed,
+    // or from its number? The first slide on a smooth scroll's way does not
+    // tell, so `then` gets the last one, and whether the deck counts. Two
+    // slides past the next one say it before the scroll ends.
+    function whichWay(cur, way, then) {
+      var next = Math.max(0, Math.min(count - 1, own.at + way));
+      var round = (own.at + way + count) % count;
+      var past = function (idx) {
+        return (idx - cur) * way > 2 && (next - idx) * way >= 0;
+      };
+      waitRest(slides()[target], function (idx) {
+        return move.over || past(idx);
+      }, function (idx) {
+        var counts = !move.over && idx !== cur + way && (past(idx) || idx === next || idx === round);
+        own.at = move.over ? null : past(idx) ? next : idx;
+        then(idx, counts);
+      });
+    }
 
     function press() {
       var cur = activeIndex();
@@ -818,7 +899,23 @@
       };
       left--;
       pressAndWait(arrow ? (target > cur ? 'ArrowRight' : 'ArrowLeft') : edge, limit, function (idx, did) {
+        if (!arrow || idx === cur || own.at === cur || own.at === null || counted) {
+          landed(idx, did);
+          return;
+        }
+        whichWay(cur, target > cur ? 1 : -1, function (at, counts) {
+          if (counts) {
+            own.counts = hears = keyed.hears = true;
+            recount();
+          } else {
+            landed(at, did);
+          }
+        });
+      });
+
+      function landed(idx, did) {
         var moved = idx !== cur;
+        if (moved && !move.over) own.at = idx;
         keyed.tried[kind] = true;
         if (moved) {
           hears = keyed.hears = true;
@@ -842,7 +939,7 @@
         } else {
           pressed(idx, moved, did, kind, alone);
         }
-      });
+      }
     }
 
     // Goes on from a press that left the deck on `idx`.
@@ -1062,6 +1159,7 @@
     var list = slides();
     if (!list.length || !looksLikeDeck(list)) return;
     deckAnnounced = true;
+    own.at = activeIndex(list);
     post('od:deck-ready', {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: ['absolute-navigation', 'state-events'],
@@ -3033,6 +3131,56 @@
     };
   }
 
+  // A computed colour as `#rrggbb`, its alpha left out, or `transparent`:
+  // what the swatches of the panel show (#709). Computed values keep their
+  // own notation (`oklch(…)`, `color(…)`), so a canvas paints the others.
+  var swatchPen;
+  function swatchOf(value) {
+    var hex = function (list) {
+      return '#' + [0, 1, 2].map(function (i) {
+        return ('0' + Math.round(Math.max(0, Math.min(255, +list[i]))).toString(16)).slice(-2);
+      }).join('');
+    };
+    var rgb = /^rgba?\(([^)]*)\)$/.exec(value);
+    if (rgb) {
+      var parts = rgb[1].split(/[\s,\/]+/).filter(Boolean);
+      return parts.length > 3 && parseFloat(parts[3]) === 0 ? 'transparent' : hex(parts);
+    }
+    try {
+      if (!swatchPen) {
+        var canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        swatchPen = canvas.getContext('2d', { willReadFrequently: true });
+      }
+      // A value the canvas does not know leaves the one before: ask twice.
+      swatchPen.fillStyle = '#000';
+      swatchPen.fillStyle = value;
+      var known = swatchPen.fillStyle;
+      swatchPen.fillStyle = '#fff';
+      swatchPen.fillStyle = value;
+      if (swatchPen.fillStyle !== known) return null;
+      swatchPen.clearRect(0, 0, 1, 1);
+      swatchPen.fillRect(0, 0, 1, 1);
+      var px = swatchPen.getImageData(0, 0, 1, 1).data;
+      return px[3] === 0 ? 'transparent' : hex(px);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Runs `change` on the style of `el` with no transition, so that what is
+  // read next is the end of it, not the first frame.
+  function atOnce(el, change) {
+    var was = el.style.getPropertyValue('transition-property');
+    var priority = el.style.getPropertyPriority('transition-property');
+    el.style.setProperty('transition-property', 'none', 'important');
+    change();
+    // Read once, or the change would still be seen with the transition on.
+    void getComputedStyle(el).color;
+    if (was) el.style.setProperty('transition-property', was, priority);
+    else el.style.removeProperty('transition-property');
+  }
+
   var inspectedAt = null; // the last `od:inspect-result`: { key, el }
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
@@ -3049,8 +3197,11 @@
     }
     var cs = getComputedStyle(el);
     var styles = {};
+    var colors = {};
     INSPECT_PROPS.forEach(function (p) {
       styles[p] = cs.getPropertyValue(p);
+      var swatch = /color$/.test(p) && swatchOf(styles[p]);
+      if (swatch) colors[p] = swatch;
     });
     var own = overrides[key] ? overrides[key].props : {};
     var set = {};
@@ -3068,6 +3219,7 @@
       text: info.text,
       rect: info.rect,
       styles: styles,
+      colors: colors,
       overrides: set,
       textOnly: isTextOnly(el),
       alike: near
@@ -3085,7 +3237,9 @@
       own[prop] = { was: el.style.getPropertyValue(prop), wasPriority: el.style.getPropertyPriority(prop) };
     }
     own[prop].value = String(value);
-    touch(el, 'style', function () { el.style.setProperty(prop, own[prop].value); });
+    touch(el, 'style', function () {
+      atOnce(el, function () { el.style.setProperty(prop, own[prop].value); });
+    });
     redrawOutlines();
   }
 
@@ -3093,16 +3247,18 @@
     if (!overrides[key]) return;
     var own = overrides[key].props;
     var el = findEdited(selector || overrides[key].selector);
-    Object.keys(own).forEach(function (p) {
-      if (prop && p !== prop) return;
-      if (el) {
-        touch(el, 'style', function () {
+    var putBack = function () {
+      Object.keys(own).forEach(function (p) {
+        if (prop && p !== prop) return;
+        if (el) {
           if (own[p].was) el.style.setProperty(p, own[p].was, own[p].wasPriority);
           else el.style.removeProperty(p);
-        });
-      }
-      delete own[p];
-    });
+        }
+        delete own[p];
+      });
+    };
+    if (el) touch(el, 'style', function () { atOnce(el, putBack); });
+    else putBack();
     if (!Object.keys(own).length) delete overrides[key];
     redrawOutlines();
   }

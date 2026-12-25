@@ -14,8 +14,9 @@ use crate::parse::{SessionContext, StreamParser, parser_for};
 use crate::process::{self, KILL_GRACE, SpawnSpec};
 use crate::{artifact, detect, pages, turn_files};
 use od_contracts::{
-    AgentEvent, FailureCategory, RUN_PROTOCOL_VERSION, RunChunkPayload, RunEndPayload,
-    RunErrorPayload, RunRetryPayload, RunStartPayload, RunStatus, sse,
+    AgentEvent, FailureCategory, PROVIDER_NO_KEY_CODE, PROVIDER_SILENT_CODE, RUN_PROTOCOL_VERSION,
+    RunChunkPayload, RunEndPayload, RunErrorPayload, RunRetryPayload, RunStartPayload, RunStatus,
+    sse,
 };
 use od_runs::Run;
 use serde_json::{Value, json};
@@ -1114,10 +1115,14 @@ impl RunEngine {
     async fn attempt_byok(&self, spec: &LaunchSpec, active: &Active, prompt: &str) -> Attempt {
         let mut att = Attempt::default();
         let Some(config) = spec.byok.clone() else {
-            att.failure = Some((
+            att.fail_with(
                 FailureCategory::SpawnFailed,
                 "no API key is configured; add one in Settings".to_owned(),
-            ));
+                Cause {
+                    code: Some(PROVIDER_NO_KEY_CODE.to_owned()),
+                    params: Vec::new(),
+                },
+            );
             return att;
         };
         // Before the request: no answer can keep a page it does not show.
@@ -1170,10 +1175,15 @@ impl RunEngine {
                 }
                 () = tokio::time::sleep_until(deadline) => {
                     task.abort();
-                    att.failure = Some((
+                    let seconds = idle.as_secs();
+                    att.fail_with(
                         FailureCategory::Timeout,
-                        format!("no output for {} s; stopping the request", idle.as_secs()),
-                    ));
+                        format!("no output for {seconds} s; stopping the request"),
+                        Cause {
+                            code: Some(PROVIDER_SILENT_CODE.to_owned()),
+                            params: vec![seconds.to_string()],
+                        },
+                    );
                     return att;
                 }
             }
@@ -1187,12 +1197,13 @@ impl RunEngine {
                 category: FailureCategory::AgentError,
                 message: join.to_string(),
                 code: None,
+                params: Vec::new(),
             }),
         };
         if let Some(f) = failure {
             let cause = Cause {
                 code: f.code.map(str::to_owned),
-                params: Vec::new(),
+                params: f.params,
             };
             att.fail_with(f.category, f.message, cause);
         } else {
@@ -1836,13 +1847,18 @@ fn finish(run: &Run, f: Finish, text_parts: &[String]) -> RunOutcome {
     if f.status == RunStatus::Failed
         && let Some(message) = &f.error
     {
-        // Spawn and guard failures have no agent error of their own.
-        if matches!(
-            f.category,
-            Some(
-                FailureCategory::SpawnFailed | FailureCategory::Timeout | FailureCategory::ToolLoop
+        // Spawn and guard failures have no agent error of their own. One with
+        // a code was told already, with it (`Attempt::fail_with`).
+        if f.cause.code.is_none()
+            && matches!(
+                f.category,
+                Some(
+                    FailureCategory::SpawnFailed
+                        | FailureCategory::Timeout
+                        | FailureCategory::ToolLoop
+                )
             )
-        ) {
+        {
             run.emit_error(message, None);
         }
     }

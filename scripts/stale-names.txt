@@ -96,6 +96,7 @@ mimo
   docs/troubleshooting.md         # a retired agent is named and refused
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
   crates/od-contracts/src/byok_presets.rs  # Xiaomi's MiMo model, a BYOK preset (not the CLI)
+  crates/od-runtime/src/byok_error_tests.rs  # the errors of that preset
   crates/od-ui/locales/pl.txt     # Polish "mimo to" (anyway)
 codebuddy
   content/**                      # vendored OpenDesign content: a design word there, not the feature

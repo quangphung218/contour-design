@@ -56,6 +56,7 @@ pub fn describe_test(v: &Value, mac: bool) -> (bool, String) {
         "not_found_model" => tf(T::TestNotFoundModel, &[model]),
         "invalid_base_url" => tf(T::TestInvalidBaseUrl, &[detail]),
         "rate_limited" => t(T::TestRateLimited).to_owned(),
+        "out_of_credit" => t(T::RunProviderCredit).to_owned(),
         "timeout" if agent_timed_out_on_mac(v, mac) => tf(T::TestTimeoutMac, &[&ms]),
         "timeout" => tf(T::TestTimeout, &[&ms]),
         "agent_not_installed" => tf(T::TestAgentMissing, &[name]),
@@ -389,6 +390,15 @@ mod tests {
             &json!({ "ok": false, "kind": "unknown", "agentName": "Codex" }),
             true
         ));
+    }
+
+    /// An empty account is not told to wait (#706).
+    #[test]
+    fn a_test_with_no_credit_left_says_so() {
+        let v = json!({ "ok": false, "kind": "out_of_credit", "status": 400, "detail": "x" });
+        let (ok, text) = describe_test(&v, false);
+        assert!(!ok);
+        assert!(text.contains("no credit left"), "{text}");
     }
 
     /// A passed test says only that it works: no reply time and no sample

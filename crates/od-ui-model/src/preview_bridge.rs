@@ -90,6 +90,10 @@ pub struct Inspected {
     pub text: String,
     #[serde(default)]
     pub styles: BTreeMap<String, String>,
+    /// The computed colours among `styles` as `#rrggbb`, or `transparent`:
+    /// what the page shows, however the colour is written (#709).
+    #[serde(default)]
+    pub colors: BTreeMap<String, String>,
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
     #[serde(default)]
