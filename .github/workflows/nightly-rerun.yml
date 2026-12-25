@@ -1,0 +1,46 @@
+# Starts the red nightly again when all that failed in it are jobs that got
+# no runner: GitHub often has no free macOS runner, and cancels the job after
+# 15 minutes. Then the last day's changes stay untested on macOS. A night
+# with a test that failed is left as it is: a second run could hide it.
+# At most 4 attempts; each waits 15 minutes for a runner by itself.
+#
+# A workflow of its own: a run cannot start itself again, and nightly.yml
+# keeps its read-only token. It checks out nothing and runs no code of the
+# commit it is told of.
+name: Nightly rerun
+
+on:
+  workflow_run:
+    workflows: [Nightly]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: jobs with no runner
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+        # Left out: the two jobs that sum up the others, and `mutants`, which
+        # tests no behaviour of its own.
+        run: |
+          gh api "$RUN/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          bad="$(jq -r '.jobs[]
+            | select(.conclusion != "success" and .conclusion != "skipped")
+            | select(.name | test("(^|/ )(CI result|nightly result|mutants on the day.s changes)$") | not)
+            | (if (.runner_id // 0) == 0 then "no-runner" else "failed" end) + " " + .name' "$RUNNER_TEMP/jobs.json")"
+          echo "${bad:-no job failed}"
+          if [ -z "$bad" ] || grep -q '^failed ' <<< "$bad"; then
+            echo "not started again"
+            exit 0
+          fi
+          gh api -X POST "$RUN/rerun-failed-jobs"

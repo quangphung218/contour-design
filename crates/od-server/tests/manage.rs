@@ -14,7 +14,7 @@ use common::{PROBES, write_mock};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A claude that records its prompt and env, then answers `reply`.
 fn claude(record: &std::path::Path, reply: &str) -> String {
@@ -37,7 +37,10 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    for _ in 0..400 {
+    // Only a run that never ends takes this long: with the whole suite beside
+    // it on a loaded Mac, a turn took over 10 s.
+    let end = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < end {
         if f().await {
             return;
         }

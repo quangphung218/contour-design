@@ -95,33 +95,33 @@ bump() {
   rm -f "$repo"/*.bak
 }
 
-ALL="kind=code windows=true chrome=true"
-NONE_CODE="kind=code windows=false chrome=false"
+ALL="kind=code windows=true"
+NONE_CODE="kind=code windows=false"
 
 # More than a pipe holds, with the match on the first line: `| grep -q` stops
 # reading there, and the writer ends by SIGPIPE.
 change large-platform
 { printf '#[cfg(windows)]\npub fn w() {}\n'; yes '// a line of a large file' | head -n 40000; } > "$repo/crates/od-server/src/large.rs"
 commit
-expect "a large file that branches on the platform on its first line" "kind=code windows=true chrome=false"
+expect "a large file that branches on the platform on its first line" "kind=code windows=true"
 
 change many-files; bump
 mkdir -p "$repo/docs/many"
 for n in $(seq 1 1500); do : > "$repo/docs/many/a-page-with-a-name-long-enough-to-fill-the-pipe-$n.md"; done
 commit
-expect "a version bump beside very many docs is version-only" "kind=version windows=false chrome=false"
+expect "a version bump beside very many docs is version-only" "kind=version windows=false"
 
 change version; bump; commit
-expect "make version output is version-only" "kind=version windows=false chrome=false"
+expect "make version output is version-only" "kind=version windows=false"
 
 change version-docs; bump; printf '# Docs\nmore\n' > "$repo/docs/a.md"; commit
-expect "a version bump with a docs edit is version-only" "kind=version windows=false chrome=false"
+expect "a version bump with a docs edit is version-only" "kind=version windows=false"
 
 change version-fragments; bump; git -C "$repo" rm -q changelog.d/a.fixed.md "changelog.d/sửa lỗi.added.md"; commit
-expect "a version bump that deletes the changelog.d files it gathered is version-only" "kind=version windows=false chrome=false"
+expect "a version bump that deletes the changelog.d files it gathered is version-only" "kind=version windows=false"
 
 change version-notes; bump; printf -- '- Notes reworded.\n' >> "$repo/CHANGELOG.md"; commit
-expect "release notes edited in the bump stay version-only" "kind=version windows=false chrome=false"
+expect "release notes edited in the bump stay version-only" "kind=version windows=false"
 
 change version-dep; bump; sed -i.bak 's/^version = "1.0.0"$/version = "1.0.1"/' "$repo/Cargo.lock"; rm -f "$repo"/*.bak; commit
 expect "a bump plus a dependency change in Cargo.lock is code" "$ALL"
@@ -152,12 +152,12 @@ change version-tauri-more; bump; printf '{\n  "productName": "Contour 2"\n}\n' >
 expect "another tauri.conf.json change is code" "$ALL"
 
 change docs; printf '# Docs\nmore\n' > "$repo/docs/a.md"; printf 'x\n' > "$repo/README.md"; commit
-expect "docs and root Markdown are docs" "kind=docs windows=false chrome=false"
+expect "docs and root Markdown are docs" "kind=docs windows=false"
 
 change claude-md; printf '# Notes\n' > "$repo/CLAUDE.md"; mkdir -p "$repo/crates/od-server" "$repo/apps/desktop"
 printf '# Server notes\n' > "$repo/crates/od-server/CLAUDE.md"; printf '# Desktop notes\n' > "$repo/apps/desktop/CLAUDE.md"
 printf '# Arch\n' > "$repo/docs/architecture.md"; commit
-expect "CLAUDE.md files anywhere, with docs/ (PR #264), are docs" "kind=docs windows=false chrome=false"
+expect "CLAUDE.md files anywhere, with docs/ (PR #264), are docs" "kind=docs windows=false"
 
 change claude-md-and-code; printf '# More notes\n' > "$repo/crates/od-server/CLAUDE.md"; printf 'pub fn a() { }\n' > "$repo/crates/od-server/src/lib.rs"; commit
 expect "a CLAUDE.md beside a code change is still code" "$NONE_CODE"
@@ -169,13 +169,13 @@ change other-md; printf '# Readme\n' > "$repo/crates/od-server/README.md"; commi
 expect "other Markdown under crates/ stays code" "$NONE_CODE"
 
 change changelog; printf -- '- Another.\n' >> "$repo/CHANGELOG.md"; commit
-expect "a CHANGELOG line alone is docs" "kind=docs windows=false chrome=false"
+expect "a CHANGELOG line alone is docs" "kind=docs windows=false"
 
 change fragment; printf -- '- Another (#3).\n' > "$repo/changelog.d/b.changed.md"; printf -- '- Hai (#4).\n' > "$repo/changelog.d/thêm một.fixed.md"; commit
-expect "files in changelog.d alone are docs" "kind=docs windows=false chrome=false"
+expect "files in changelog.d alone are docs" "kind=docs windows=false"
 
 change fragment-gone; git -C "$repo" rm -q changelog.d/a.fixed.md; commit
-expect "deleting a changelog.d file alone is docs" "kind=docs windows=false chrome=false"
+expect "deleting a changelog.d file alone is docs" "kind=docs windows=false"
 
 change fragment-code; printf -- '- Another (#3).\n' > "$repo/changelog.d/b.changed.md"; printf 'pub fn a() { }\n' > "$repo/crates/od-server/src/lib.rs"; commit
 expect "a changelog.d file beside a code change is code" "$NONE_CODE"
@@ -190,37 +190,37 @@ change plain; printf 'pub fn a() { }\n' > "$repo/crates/od-server/src/lib.rs"; c
 expect "a Rust file without a platform cfg runs no Windows tests" "$NONE_CODE"
 
 change cfg; printf '#[cfg(windows)]\npub fn w() { }\n' > "$repo/crates/od-server/src/win.rs"; commit
-expect "a Rust file with a platform cfg runs the Windows tests" "kind=code windows=true chrome=false"
+expect "a Rust file with a platform cfg runs the Windows tests" "kind=code windows=true"
 
 change cfg-macro; printf 'pub fn exe() -> &str { if cfg!(windows) { "b.exe" } else { "b" } }\n' > "$repo/crates/od-server/src/macro.rs"; commit
-expect "a Rust file branching with cfg!(windows) runs the Windows tests" "kind=code windows=true chrome=false"
+expect "a Rust file branching with cfg!(windows) runs the Windows tests" "kind=code windows=true"
 
 change cfg-attr; printf '#[cfg_attr(unix, allow(dead_code))]\npub fn u() { }\n' > "$repo/crates/od-server/src/attr.rs"; commit
-expect "a Rust file with cfg_attr(unix, …) runs the Windows tests" "kind=code windows=true chrome=false"
+expect "a Rust file with cfg_attr(unix, …) runs the Windows tests" "kind=code windows=true"
 
 change non-ascii; mkdir -p "$repo/apps/desktop/src"; printf 'x\n' > "$repo/apps/desktop/src/thử.rs"; commit
-expect "a file name outside ASCII under apps/desktop runs the Windows tests" "kind=code windows=true chrome=false"
+expect "a file name outside ASCII under apps/desktop runs the Windows tests" "kind=code windows=true"
 
 change non-ascii-docs; printf '# Ghi chú\n' > "$repo/docs/ghi-chú.md"; commit
-expect "a docs file name outside ASCII is docs" "kind=docs windows=false chrome=false"
+expect "a docs file name outside ASCII is docs" "kind=docs windows=false"
 
 change cfg-removed; printf 'pub fn w() {}\n' > "$repo/crates/od-server/src/win.rs"; commit
-expect "removing a platform cfg runs the Windows tests" "kind=code windows=true chrome=false"
+expect "removing a platform cfg runs the Windows tests" "kind=code windows=true"
 
 change cfg-deleted; git -C "$repo" rm -q crates/od-server/src/win.rs; commit
-expect "deleting a file with a platform cfg runs the Windows tests" "kind=code windows=true chrome=false"
+expect "deleting a file with a platform cfg runs the Windows tests" "kind=code windows=true"
 
 change desktop; printf 'x\n' > "$repo/apps/desktop/main.rs"; commit
-expect "apps/desktop runs the Windows tests" "kind=code windows=true chrome=false"
+expect "apps/desktop runs the Windows tests" "kind=code windows=true"
 
 change render; printf 'pub fn r() { }\n' > "$repo/crates/od-render-cdp/src/lib.rs"; commit
-expect "od-render-cdp runs the Chrome tests" "kind=code windows=false chrome=true"
+expect "od-render-cdp runs no macOS job (the nightly and the tag do)" "$NONE_CODE"
 
 change spaces; printf 'x\n' > "$repo/content/skills/a/my notes.txt"; commit
 expect "a file name with spaces" "$NONE_CODE"
 
 change empty; commit
-expect "no change is docs" "kind=docs windows=false chrome=false"
+expect "no change is docs" "kind=docs windows=false"
 
 change any; printf 'pub fn a() { }\n' > "$repo/crates/od-server/src/lib.rs"; commit
 expect "an empty base runs everything" "$ALL" ""
