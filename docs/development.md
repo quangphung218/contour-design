@@ -592,8 +592,9 @@ itself, and clippy for wasm checks it.
 No macOS job runs on a pull request or on a push to `main`. GitHub often has
 no free macOS runner, and then the job ends with no result and blocks the
 merge. From 14 to 24 December 2026, 71 of 227 pull request run attempts had
-a macOS job with no runner. The nightly has the same problem: if a macOS job
-there has no runner, start that job again.
+a macOS job with no runner. The nightly has the same problem, and
+`nightly-rerun.yml` starts it again (see below).
+
 The nightly and the tag run `test (macos-15)` and `Chrome on macOS`. A
 release does not go out while one of them is red. If you change code that
 runs only on macOS, run `make check` on a Mac before you push. To run the
@@ -620,6 +621,10 @@ can also start it from the Actions tab. It runs fmt + clippy, MSRV, test on Ubun
 macOS, and Windows, e2e, cargo-deny, Chrome on macOS, and the Windows build.
 A red nightly run shows on the Actions tab. The `CI result` table of the run
 summary names each job. Nothing is opened or posted elsewhere.
+
+`nightly-rerun.yml` starts a red nightly again when each failed job had no
+runner. It makes at most 4 attempts. If a test failed, it does nothing, because
+a second run can hide that failure.
 
 The nightly job `mutants` runs `scripts/mutants-diff.sh` on the changes of
 the last 24 hours on `main`, for at most 40 minutes. The run summary lists the

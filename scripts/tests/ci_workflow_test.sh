@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for .github/workflows/ci.yml and nightly.yml: runs ci.yml's "Plan"
+# Tests for .github/workflows/ci.yml, nightly.yml and nightly-rerun.yml: runs ci.yml's "Plan"
 # step (which jobs a run gets) with a stand-in scripts/ci-changes.sh, and
 # checks the job wiring: `CI result` waits for every job, Rust caches are
 # saved from main only, actions are pinned to a commit.
@@ -268,7 +268,43 @@ check "CI result is green when each job passed or was left out" '[ "$(ci_result 
 for bad in failure cancelled abandoned timed_out ""; do
   check "CI result is red when a job ends as '$bad'" '[ "$(ci_result "$bad")" = 1 ] && grep -qF "::error::did not pass: test ($bad)" "$work/step.out"'
 done
-unset BASE RUNNER_TEMP GITHUB_OUTPUT GITHUB_STEP_SUMMARY
+
+# nightly-rerun.yml: its step with a stand-in gh, which prints $JOBS for the
+# list of jobs and logs a POST. A job with no runner has runner_id 0.
+rerun_wf="$workflows/nightly-rerun.yml"
+flags="$(step_script rerun Rerun "$work/rerun-step.sh" "$rerun_wf")"
+mkdir -p "$work/gh"
+cat > "$work/gh/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *POST*) echo "$*" >> "$POSTED" ;; *) printf '{"jobs":[%s]}' "$JOBS" ;; esac
+SH
+chmod +x "$work/gh/gh"
+export POSTED="$work/posted" RUN=repos/o/r/actions/runs/7
+job() { printf '{"name":"%s","conclusion":"%s","runner_id":%s}' "$1" "$2" "$3"; }
+reruns() { # JOB...: does the step start the run again
+  : > "$POSTED"
+  [ "$(JOBS="$(IFS=,; echo "$*")" PATH="$work/gh:$PATH" run_step "$flags" "$work/rerun-step.sh")" = 0 ] || return 2
+  grep -qx "api -X POST repos/o/r/actions/runs/7/rerun-failed-jobs" "$POSTED"
+}
+lost="$(job "full CI / test (macos-15)" cancelled 0)"
+sums="$(job "full CI / CI result" failure 5),$(job "nightly result" failure 6)"
+good="$(job "full CI / lint" success 4),$(job "full CI / linked" skipped 0)"
+check "a night whose macOS job got no runner starts again" 'reruns "$lost" "$sums" "$good"'
+check "also when mutants ran out of time" 'reruns "$lost" "$sums" "$(job "mutants on the day'"'"'s changes" cancelled 8)"'
+check "also when GitHub names the end otherwise" 'reruns "$(job "full CI / Chrome on macOS (LaunchServices)" abandoned null)" "$sums"'
+reruns "$lost" "$sums" "$(job "full CI / e2e (Playwright, 1/2)" failure 9)"; real=$?
+check "a night with a test that failed is left as it is" '[ "$real" = 1 ]'
+reruns "$sums" "$good" "$(job "mutants on the day's changes" failure 8)"; script=$?
+check "a night red for its mutants script only is left as it is" '[ "$script" = 1 ]'
+ruby -ryaml -e '
+  wf = YAML.load_file(ARGV[0]); on = (wf["on"] || wf[true])["workflow_run"]; j = wf["jobs"]["rerun"]
+  puts "names nightly: #{on["workflows"] == [YAML.load_file(ARGV[1])["name"]]} main: #{on["branches"] == ["main"]}"
+  puts "ends: #{j["if"].include?("run_attempt < 4")} token: #{wf["permissions"] == {} && j["permissions"] == {"actions" => "write"}}"
+  puts "code: #{j["steps"].any? { |s| s["uses"] }}"
+' "$rerun_wf" "$workflows/nightly.yml" > "$work/out" 2>&1
+check "nightly-rerun.yml follows the nightly of main, stops after 4 attempts and runs no code of the repository" \
+  '[ "$(tr "\n" "|" < "$work/out")" = "names nightly: true main: true|ends: true token: true|code: false|" ]'
+unset BASE RUNNER_TEMP GITHUB_OUTPUT GITHUB_STEP_SUMMARY POSTED RUN
 
 # A workflow that calls ci.yml grants every permission ci.yml or one of
 # its jobs asks for: else GitHub refuses to load the caller (every job,
