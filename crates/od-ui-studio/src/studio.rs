@@ -2356,6 +2356,16 @@ pub fn Studio() -> impl IntoView {
         }
         pane.set(p);
     };
+    let beside = RwSignal::new(side_by_side());
+    let resize = window_event_listener(ev::resize, move |_| beside.set(side_by_side()));
+    on_cleanup(move || resize.remove());
+    // A terminal hides the strip.
+    let strip_docks = Memo::new(move |_| {
+        beside.get()
+            && strip_shows(ctx)
+            && ctx.active_term.with(Option::is_none)
+            && !ctx.phase.with(StudioPhase::is_gone)
+    });
     let pane_seg = move |p: NarrowPane, label: T| {
         view! {
             <button class="seg" role="radio" data-testid=format!("pane-{}", p.key())
@@ -2387,10 +2397,8 @@ pub fn Studio() -> impl IntoView {
                 {pane_seg(NarrowPane::Files, T::Files)}
             </div>
             <ChatPane ctx=ctx/>
-            <Show when=move || ctx.chat.collapsed.get()>
-                <button class="btn small show-chat" data-testid="show-chat" on:click=move |_| ctx.chat.collapsed.set(false)>
-                    {icon(Glyph::SidebarUnfold)}{t(T::ShowChat)}
-                </button>
+            <Show when=move || ctx.chat.collapsed.get() && !strip_docks.get()>
+                <ShowChat ctx=ctx/>
             </Show>
             // No project (a wrong link, or deleted in another tab): nothing
             // of it to preview, list, restore or ask about (QA-079). The right
@@ -2407,7 +2415,7 @@ pub fn Studio() -> impl IntoView {
                     class:files-closed=move || !ctx.files_open.get() && !ctx.find.open.get()
                     class:finding=move || ctx.find.open.get()
                 >
-                    <PreviewPane ctx=ctx/>
+                    <PreviewPane ctx=ctx strip_docks=strip_docks/>
                     // Find takes the files panel's place while it is open.
                     <Show when=move || ctx.find.open.get() fallback=move || view! {
                         <Show when=move || ctx.files_open.get()>
@@ -2601,8 +2609,36 @@ fn reveal_active_tab(list: &web_sys::HtmlDivElement) {
     list.set_scroll_left(list.scroll_left() + shift.ceil() as i32);
 }
 
+/// Whether the Edit strip is under the page.
+fn strip_shows(ctx: StudioCtx) -> bool {
+    ctx.active().is_some_and(|p| is_html_path(&p))
+        && ctx.tools.tool.get() == Some(Tool::Edit)
+        && !ctx.presenting.get()
+}
+
+/// Whether the chat and the preview are side by side (the CSS breakpoint).
+/// Else the preview takes the upper half alone, and the strip is not at the
+/// bottom of the Studio.
+fn side_by_side() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(min-width: 900px)").ok().flatten())
+        .is_none_or(|m| m.matches())
+}
+
+/// Shows the chat again: in the corner of the Studio, or above the Edit
+/// strip, which has its buttons there.
 #[component]
-fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
+fn ShowChat(ctx: StudioCtx) -> impl IntoView {
+    view! {
+        <button class="btn small show-chat" data-testid="show-chat" on:click=move |_| ctx.chat.collapsed.set(false)>
+            {icon(Glyph::SidebarUnfold)}{t(T::ShowChat)}
+        </button>
+    }
+}
+
+/// `strip_docks`: "Show chat" goes above the Edit strip.
+#[component]
+fn PreviewPane(ctx: StudioCtx, strip_docks: Memo<bool>) -> impl IntoView {
     let tasks = Tasks::here();
     let device = RwSignal::new(Device::Desktop);
     Effect::new(move |_| ctx.device_width.set(device.get().size().map(|(w, _)| w)));
@@ -2961,8 +2997,13 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             </div>
             // Under the slide, not a third bar over it (designer audit 30/11).
             <DeckBar ctx=ctx/>
-            <Show when=move || is_html() && ctx.tools.tool.get() == Some(Tool::Edit) && !ctx.presenting.get()>
-                <super::edit_strip::EditStrip ctx=ctx/>
+            <Show when=move || strip_shows(ctx)>
+                <div class="strip-dock">
+                    <Show when=move || ctx.chat.collapsed.get() && strip_docks.get()>
+                        <ShowChat ctx=ctx/>
+                    </Show>
+                    <super::edit_strip::EditStrip ctx=ctx/>
+                </div>
             </Show>
             <NotesPanel ctx=ctx/>
             </div>

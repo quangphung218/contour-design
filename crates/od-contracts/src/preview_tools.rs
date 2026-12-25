@@ -401,6 +401,16 @@ pub struct ElementPlace {
 }
 
 impl ElementPlace {
+    /// [`Self::own`] of an element whose source is `source`: FNV-1a, cut to
+    /// the 53 bits a JSON number keeps everywhere.
+    #[must_use]
+    pub fn hash(source: &str) -> u64 {
+        let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        hash >> 11
+    }
+
     /// Whether `was`, taken earlier, and `now`, read at the same path, are
     /// the same element as far as their places say. `None`: not known.
     /// An element that no other reads like is told by its tag and text.
@@ -448,6 +458,20 @@ pub struct FollowedPlace {
     pub selector: String,
     pub was: ElementPlace,
     pub now: ElementPlace,
+    /// Only when elements got new HTML or went: that may change what any
+    /// element is called and how it reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<FollowedName>,
+}
+
+/// What a followed element is in the source it was left in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedName {
+    /// As the bridge names it once that source is loaded.
+    pub selector: String,
+    pub tag: String,
+    /// The start of its text, as the bridge sends it.
+    pub text: String,
 }
 
 /// Outcome of the deliverable check (spec 1.2, P1).

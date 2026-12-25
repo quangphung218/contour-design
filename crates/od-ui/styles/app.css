@@ -850,6 +850,12 @@ pre.snippet { margin: var(--space-2) 0; padding: var(--space-3); border-radius: 
 .studio.chat-collapsed { grid-template-columns: minmax(0, 1fr); }
 .studio.chat-collapsed > .chat { display: none; }
 .show-chat { position: absolute; left: var(--space-3); bottom: var(--space-3); z-index: var(--z-raised); box-shadow: var(--shadow-md); }
+/* The Edit strip has the corner: the button is right above it, whatever its
+   height is (its lines, All properties, notes under it). With no line on it,
+   it keeps the room of one, so that a line that comes does not move it. */
+.strip-dock { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; }
+.strip-dock > .show-chat { bottom: calc(100% + var(--space-2)); }
+.strip-dock:not(:has(.strip-lines > *)) > .show-chat { bottom: calc(100% + 34px + var(--space-2)); }
 .main:has(> .studio) { overflow: hidden; }
 .pane-head {
   display: flex; align-items: center; gap: var(--space-1-5);

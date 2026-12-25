@@ -112,7 +112,26 @@ impl ElementName {
             .is_some_and(|last| last.starts_with("[data-od-id="))
     }
 
-    /// Whether `inner` is in it, as far as their keys say.
+    /// The step of the `data-od-id` its key starts at. An element around that
+    /// one may have a key that does not say so ([`Self::holds`]).
+    #[must_use]
+    pub fn anchor(&self) -> Option<&str> {
+        let key = self.key.0.as_str();
+        let end = key.find("\"] > ").map_or(key.len(), |at| at + 2);
+        key.starts_with("[data-od-id=").then(|| &key[..end])
+    }
+
+    /// The name of this element once the source has it at `selector`. None if
+    /// a script made it again: the page alone tells its key then.
+    fn at(&self, selector: &str) -> Option<Self> {
+        if self.selector == selector {
+            return Some(self.clone());
+        }
+        (self.key.0 == self.selector).then(|| Self::of_source(selector))
+    }
+
+    /// Whether `inner` is in it, as far as their keys say: one in it with a
+    /// `data-od-id` starts a key of its own ([`Self::anchor`]).
     #[must_use]
     pub fn holds(&self, inner: &Self) -> bool {
         inner
@@ -154,6 +173,25 @@ pub struct Moved {
     pub el: ElementName,
     pub was: ElementPlace,
     pub now: ElementPlace,
+    /// Only when elements got new HTML or went.
+    pub to: Option<Reads>,
+}
+
+impl Moved {
+    /// The element has another name now.
+    #[must_use]
+    pub fn renames(&self) -> bool {
+        self.to.as_ref().is_some_and(|to| to.el != self.el)
+    }
+}
+
+/// What a moved element is called now, and how it reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reads {
+    pub el: ElementName,
+    pub tag: String,
+    /// The start of its text, as the bridge sends it.
+    pub text: String,
 }
 
 /// The elements that changes not written are kept for, with their places:
@@ -193,10 +231,19 @@ impl Held {
                 .0
                 .iter()
                 .find(|(el, place)| el.selector == f.selector && *place == f.was)?;
+            let to = match &f.named {
+                None => None,
+                Some(named) => Some(Reads {
+                    el: sent.0.at(&named.selector)?,
+                    tag: named.tag.clone(),
+                    text: named.text.clone(),
+                }),
+            };
             Some(Moved {
                 el: sent.0.clone(),
                 was: f.was,
                 now: f.now,
+                to,
             })
         });
         found.collect()
@@ -265,6 +312,7 @@ mod tests {
             selector: selector.into(),
             was: at(was),
             now: at(9),
+            named: None,
         };
         let moved = held.moved(&[
             answer("[data-od-id=\"b\"]", 1),
@@ -274,5 +322,54 @@ mod tests {
         assert_eq!(moved.len(), 1, "{moved:?}");
         let now = named("html > p:not([data-od-remade])", "[data-od-id=\"b\"]");
         assert_eq!((&moved[0].el, moved[0].now), (&now, at(9)));
+    }
+
+    /// New HTML gives elements other names: the answer says which. One that a
+    /// script made again has a key the source does not tell.
+    #[test]
+    fn an_answer_names_the_element_anew() {
+        let place = ElementPlace::default();
+        let renamed = |el: &ElementName, selector: &str| {
+            let answer = FollowedPlace {
+                selector: el.to_send(),
+                was: place,
+                now: place,
+                named: Some(od_contracts::FollowedName {
+                    selector: selector.into(),
+                    tag: "p".into(),
+                    text: "Tea".into(),
+                }),
+            };
+            let moved = Held::of(vec![(el.clone(), Some(place))]).moved(&[answer]);
+            moved
+                .first()
+                .map(|m| (m.renames(), m.to.clone().unwrap().el))
+        };
+        let source = ElementName::of_source("p:nth-of-type(3)");
+        let now = ElementName::of_source("p:nth-of-type(2)");
+        assert_eq!(renamed(&source, &now.to_send()), Some((true, now.clone())));
+        assert_eq!(
+            renamed(&source, &source.to_send()),
+            Some((false, source.clone()))
+        );
+        let again = named("p:not([data-od-remade])", "p:nth-of-type(3)");
+        assert_eq!(renamed(&again, "p:nth-of-type(2)"), None);
+        assert_eq!(
+            renamed(&again, &again.to_send()),
+            Some((false, again.clone()))
+        );
+    }
+
+    #[test]
+    fn a_key_says_the_id_it_starts_at() {
+        let anchor =
+            |key: &str| -> Option<String> { named("p", key).anchor().map(ToOwned::to_owned) };
+        assert_eq!(
+            anchor("[data-od-id=\"b\"]").as_deref(),
+            Some("[data-od-id=\"b\"]")
+        );
+        let inner = "[data-od-id=\"a > b\"] > p:nth-of-type(1) > b:nth-of-type(1)";
+        assert_eq!(anchor(inner).as_deref(), Some("[data-od-id=\"a > b\"]"));
+        assert_eq!(anchor("html > p:nth-of-type(1)"), None);
     }
 }

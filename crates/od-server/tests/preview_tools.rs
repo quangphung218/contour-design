@@ -347,7 +347,7 @@ async fn a_restore_says_where_the_held_elements_are_now() {
     let (project, _) = d.project().await;
     let card = |n: u32| format!("<section><h2>Card {n}</h2><p>10 USD</p></section>");
     let cards = |list: &[u32]| list.iter().map(|n| card(*n)).collect::<String>();
-    let html = format!("<html><body>{}</body></html>", cards(&[1, 2, 3]));
+    let page = format!("<html><body>{}</body></html>", cards(&[1, 2, 3]));
     let post = |route: String, body: Value| {
         let (d, url) = (&d, format!("/api/projects/{project}/{route}"));
         async move { status_and_json(d.post(&url, &body).await).await }
@@ -356,8 +356,8 @@ async fn a_restore_says_where_the_held_elements_are_now() {
         format!("html > body:nth-of-type(1) > section:nth-of-type({n}) > {step}:nth-of-type(1)")
     };
     let price = at(2, "p");
-    let place = async || {
-        let read = json!({"file": "index.html", "selector": price});
+    let place = async |selector: &str| {
+        let read = json!({"file": "index.html", "selector": selector});
         post("source-element".to_owned(), read).await.1["place"].clone()
     };
     let body = "html > body:nth-of-type(1)";
@@ -367,42 +367,60 @@ async fn a_restore_says_where_the_held_elements_are_now() {
         {"selector": at(1, "h2"), "style": {"color": "red"}},
         {"selector": at(3, "h2"), "style": {"color": "red"}},
     ]);
-    // (what the step did, whether the undo sends it, whether it is followed)
+    // (what the step did, whether the undo sends it, what the price is called
+    // before the undo if it is followed)
+    let moves = |edits: Value| (edits, true, Some(at(1, "p")));
+    let first = "html > body:nth-of-type(1) > section:nth-of-type(1)";
+    let html = json!([{"selector": first, "outerHtml": "<div>New</div>"}]);
     for (edits, said, followed) in [
-        (text(1), true, true),
-        (text(1), false, false),
-        (text(3), true, true),
-        (around, true, true),
+        (text(1), true, Some(price.clone())),
+        (text(1), false, None),
+        (text(3), true, Some(price.clone())),
+        (around, true, Some(price.clone())),
         (
             json!([{"selector": body, "outerHtml": swapped}]),
             true,
-            false,
+            Some(at(3, "p")),
         ),
-        (
-            json!([{"selector": "html > body:nth-of-type(1) > section:nth-of-type(1)", "remove": true}]),
-            true,
-            false,
-        ),
+        (html.clone(), false, None),
+        moves(html),
+        moves(json!([{"selector": first, "remove": true}])),
     ] {
-        write(&d, &project, "index.html", &html).await;
-        let req = json!({"file": "index.html", "edits": edits});
-        let (status, done) = post("source-edits".to_owned(), req).await;
-        assert_eq!(status, 200, "{done}");
-        // The change begins on the page the step left.
-        let was = place().await;
-        let back = done["previousVersionId"].as_str().unwrap();
-        let url = format!("files/index.html/versions/{back}/restore");
-        let mut req = json!({
-            "expectVersionId": done["version"]["id"],
+        write(&d, &project, "index.html", &page).await;
+        let was = place(&price).await;
+        let req = json!({
+            "file": "index.html",
+            "edits": edits,
             "held": [{"selector": price, "place": was}],
         });
+        let (status, done) = post("source-edits".to_owned(), req).await;
+        assert_eq!(status, 200, "{done}");
+        let now = followed.clone().unwrap_or_else(|| price.clone());
+        let renamed = edits[0].get("outerHtml").is_some() || edits[0].get("remove").is_some();
+        let held = if renamed && followed.is_none() {
+            json!({"selector": at(1, "p"), "place": place(&at(1, "p")).await})
+        } else {
+            json!({"selector": now, "place": place(&now).await})
+        };
+        if renamed {
+            // The write says the name too.
+            assert_eq!(done["followed"][0]["named"]["selector"], held["selector"]);
+            assert_eq!(done["followed"][0]["now"]["own"], held["place"]["own"]);
+        }
+        let back = done["previousVersionId"].as_str().unwrap();
+        let url = format!("files/index.html/versions/{back}/restore");
+        let mut req = json!({"expectVersionId": done["version"]["id"], "held": [held]});
         if said {
             req["edits"] = edits.clone();
         }
         let (status, res) = post(url, req).await;
         assert_eq!(status, 200, "{res}");
-        let want = if followed {
-            json!([{"selector": price, "was": was, "now": place().await}])
+        let mut want = json!([{"selector": now, "was": held["place"], "now": place(&price).await}]);
+        if renamed {
+            want[0]["named"] = json!({"selector": price, "tag": "p", "text": "10 USD"});
+        }
+        let want = if followed.is_some() {
+            want
         } else {
             Value::Null
         };
@@ -424,7 +442,7 @@ async fn a_restore_says_where_the_held_elements_are_now() {
         (1, 1, false, 0),
         (0, 0, true, 0),
     ] {
-        write(&d, &project, "index.html", &html).await;
+        write(&d, &project, "index.html", &page).await;
         let req = json!({"file": "index.html", "edits": text(1)});
         let (_, done) = post("source-edits".to_owned(), req).await;
         let expect = if named {
@@ -433,7 +451,7 @@ async fn a_restore_says_where_the_held_elements_are_now() {
             Value::Null
         };
         let back = done["previousVersionId"].as_str().unwrap();
-        let mut req = said(edits, held, &place().await, &expect);
+        let mut req = said(edits, held, &place(&price).await, &expect);
         if edits == 0 {
             req = json!({"expectVersionId": expect});
         }

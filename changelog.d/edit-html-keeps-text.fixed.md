@@ -1,0 +1,1 @@
+- Keep the texts and images you change in the page when you save HTML typed before that in Edit (#718).
