@@ -135,13 +135,18 @@ those tests' doc comments.
     source's only with the same start tag, in it too, and the same text, and with no other like it (`remadeOf` in the
     bridge, `source_patch::has_double`): an image has no text to tell it by, so add no case that asks for less. A
     bridge change of an attribute goes through `touch`, or the element is taken for another one. Pass a name on as it
-    is. A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
+    is. A redraw changes the selector of an element, not its key: state kept for an element holds an `ElementName`
+    (`../od-ui-model/src/element_name.rs`), equal by the key alone, and its selector only goes out (`to_send`).
+    A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
     name: the bridge reads names by its mode.
     - `../od-preview/src/source_patch.rs::an_element_a_script_made_is_never_written`,
       `::an_element_whose_text_a_script_changes_takes_a_style`,
       `../od-ui-studio/src/preview_tools.rs::a_style_on_a_text_a_script_changes_goes_by_the_source`,
       `../od-preview/src/source_marks.rs::any_page_gives_each_element_its_own_path`,
-      `::every_tag_keeps_the_name_it_has_in_the_page`;
+      `::every_tag_keeps_the_name_it_has_in_the_page`,
+      `../od-ui-model/src/element_name.rs::two_names_are_of_one_element_by_the_key_alone`,
+      `../od-ui-studio/src/preview_tools.rs::a_style_tried_after_a_script_drew_the_element_again_wins`,
+      `../od-ui-studio/src/manual_edit.rs::an_element_drawn_again_keeps_the_change_typed_for_it`;
       e2e `e2e/edit.e2e.mjs` ("scripts", "replaced", "redrawn", "tags", "unclosed", "unmarked", "counted", "rebuiltlate",
       "doubled", "reentered", "which")
 

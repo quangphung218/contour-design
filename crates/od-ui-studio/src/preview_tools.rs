@@ -4479,6 +4479,10 @@ mod tests {
             assert_eq!(edit.style["margin"].as_deref(), Some("0"));
             assert_eq!(edit.selector, now.to_send());
             assert_eq!(edit.expect_place, at(1), "checked at each load");
+            let mut alone = vec![tried(was, "color", "red", at(1))];
+            try_style(&mut alone, tried(now, "color", "blue", None));
+            assert_eq!(alone.len(), 1);
+            assert_eq!(alone[0].place, at(1), "also of the one it takes over");
         }
         let one = |el: &ElementName| Inspected {
             el: el.clone(),

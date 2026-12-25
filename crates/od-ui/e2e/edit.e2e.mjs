@@ -1874,8 +1874,8 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     // must take them for one. By its path, and by a `data-od-id` with twins.
     const twice = (title) => `<!doctype html><html><head><style>#l p, #l a { display: block; padding: 6px; }</style></head><body><h1>${title}</h1><div id="l">
 <p>Lotus</p><p data-od-id="t1">Tea</p><p data-od-id="t2">Tea</p><a href="tea.html">More</a><a data-od-id="a2" href="tea.html">More</a>
-</div><script>window.again = function () { l.innerHTML = l.innerHTML; l.dataset.again = '1'; };</script></body></html>`;
-    const again = () => s.frame.locator('body').evaluate(() => window.again());
+</div><script>window.again = function (more) { l.innerHTML = l.innerHTML + more; };</script></body></html>`;
+    const again = (more = '') => s.frame.locator('body').evaluate((_, html) => window.again(html), more);
     let title = 0;
     const fresh = async () => {
       const from = twice(`Shop ${++title}`);
@@ -1906,11 +1906,12 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await until(async () => s.file() === blue || s.file(), `${el}: the colour shown is the one written`);
       // Two colours, the page drawn again between them: Reset all takes both.
       // It is pressed again at once: no other element was picked meanwhile.
+      // With a copy on the page, only its new selector finds the first one.
       await fresh();
       await s.pick(el, 'p');
       const own = await s.css(el, 'color');
       await tried(el, RED);
-      await again();
+      await again(el[0] === '#' ? '<p>Lotus</p>' : '');
       await s.frame.locator(el).click({ position: { x: 40, y: 8 } });
       await tried(el, BLUE);
       assert.equal(await count(), 1);
