@@ -511,8 +511,11 @@ impl CdpRenderer {
     /// which says that content may be missing. So is a page that was gone
     /// before the wait began ([`Session::step`]), or before it had loaded: on
     /// a busy computer the same timer comes first. Its timers are held the second time
-    /// ([`script::PLAIN_TIMERS`]), or they would take it away again. Both
-    /// together take at most [`RESCUE_LIMIT`] from the start of the wait. A
+    /// ([`script::plain_timers`]), or they would take it away again: those that
+    /// had run by the time it had loaded run once more, or what they show is
+    /// missing. If it is lost all the same, it is loaded a last time with
+    /// fewer. All together take at most [`RESCUE_LIMIT`] from the start of the
+    /// wait. A
     /// browser that quit fails the export as ever.
     async fn still<T, F>(
         &self,
@@ -535,13 +538,15 @@ impl CdpRenderer {
         }
         let since = s.waiting_since.get().or(s.lost_since.get()).copied();
         let is_gone = s.lease.warm().gone.load(Ordering::Acquire);
+        let ran = s.ran.get().copied().unwrap_or_default();
         s.close().await;
         let (Err(error), Some(since), false) = (&result, since, is_gone) else {
             return result;
         };
         tracing::warn!(%error, "a page was lost while its export waited; exporting it without a wait");
-        let again = async {
-            let s = self.open_for(target, Purpose::Plain).await?;
+        let export = &export;
+        let again = |ran| async move {
+            let s = self.open_for(target, Purpose::Plain { ran }).await?;
             let (s, mut result) = match s.has_loaded_its_page().await {
                 Ok(()) => export(s).await,
                 Err(e) => (s, Err(e)),
@@ -553,6 +558,15 @@ impl CdpRenderer {
             result
         };
         let left = RESCUE_LIMIT.saturating_sub(since.elapsed());
+        let again = async {
+            match again(ran).await {
+                Err(error) if ran > script::PLAIN_MOST => {
+                    tracing::warn!(%error, ran, "the page was lost again; holding more of its timers");
+                    again(0).await
+                }
+                exported => exported,
+            }
+        };
         match tokio::time::timeout(left, again).await {
             Ok(Ok(exported)) => Ok(exported),
             // The first failure says more than that the second go failed too.
@@ -794,7 +808,10 @@ enum Purpose {
     Still,
     /// The same without that wait, once it lost the page
     /// ([`CdpRenderer::still`]).
-    Plain,
+    Plain {
+        /// How far its timers may run ([`script::plain_timers`]).
+        ran: u64,
+    },
     /// MP4 frames.
     Film,
 }
@@ -819,6 +836,9 @@ struct Session {
     /// as the page had gone elsewhere under it, or it did not load at all
     /// ([`Session::has_loaded_its_page`]).
     lost_since: OnceLock<std::time::Instant>,
+    /// Which timers the page had run once it had loaded
+    /// ([`script::mark_here`]); empty if it was gone by then.
+    ran: OnceLock<u64>,
     tab: Tab,
     /// What every tab of it may load.
     allowed: Allowed,
@@ -1302,6 +1322,7 @@ impl Session {
             purpose,
             waiting_since: OnceLock::new(),
             lost_since: OnceLock::new(),
+            ran: OnceLock::new(),
             width: target.width.max(1),
             height: target.height.max(1),
             lease,
@@ -1569,7 +1590,7 @@ impl Session {
         }
         let dialogs = Dialogs::closed_in(page).await?;
         let before = match self.purpose {
-            Purpose::Plain => script::PLAIN_TIMERS.to_owned(),
+            Purpose::Plain { ran } => script::plain_timers(ran),
             _ => script::watch(),
         };
         let before = AddScriptToEvaluateOnNewDocumentParams::new(before);
@@ -1599,15 +1620,20 @@ impl Session {
     /// page in the same step, for [`Self::is_on_its_page`]: between two steps
     /// it may go without an error in either.
     async fn has_loaded_its_page(&self) -> RenderResult<()> {
-        let url = self
-            .eval("waiting for the page to load", script::MARK_HERE)
+        let here = self
+            .eval("waiting for the page to load", &script::mark_here())
             .await?;
+        let url = &here["url"];
         // A page may give itself a query (`history.replaceState`).
         let bare = |url: &str| url.split(['?', '#']).next().unwrap_or_default().to_owned();
         if url
             .as_str()
             .is_none_or(|url| same_file_url(&bare(url), &self.allowed.page))
         {
+            // A delay may be a fraction.
+            let ran = here["ran"].as_f64().unwrap_or_default().ceil();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            self.ran.get_or_init(|| ran as u64);
             return Ok(());
         }
         self.lost_since.get_or_init(std::time::Instant::now);
@@ -1648,7 +1674,9 @@ impl Session {
         call: impl std::future::Future<Output = Result<T, CdpError>>,
     ) -> RenderResult<T> {
         let started = std::time::Instant::now();
-        let limit = if self.waiting_since.get().is_some() || self.purpose == Purpose::Plain {
+        let limit = if self.waiting_since.get().is_some()
+            || matches!(self.purpose, Purpose::Plain { .. })
+        {
             self.step_timeout.min(COMMAND_TIMEOUT)
         } else {
             self.step_timeout
@@ -1757,7 +1785,7 @@ impl Session {
     ) -> RenderResult<Settled> {
         let info = self.settle_in(tab, script::Animations::Finish).await?;
         let is_whole = mode != DeckMode::Page && info.slides > 0 && !info.builds;
-        let is_plain = self.purpose == Purpose::Plain;
+        let is_plain = matches!(self.purpose, Purpose::Plain { .. });
         if is_plain || (is_whole && !waited) {
             return Ok(Settled {
                 info,

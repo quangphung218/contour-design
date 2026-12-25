@@ -416,7 +416,8 @@ window.__timelines = {{ main: {{ duration: () => {seconds}, pause() {{}}, seek: 
 /// film of 90 frames 189 s (review of #669); without files, 1 s and 4 s.
 /// Each look at the page asks for what is new, waits for it, and does so once
 /// more: four steps, however long they take. It once went on until its 5 s
-/// were over.
+/// were over. It asks as each picture comes too: on a busy computer it draws
+/// no frame during some looks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_that_never_stops_asking_is_not_waited_for() {
     const FILES: &str = "waiting for the page's files";
@@ -425,7 +426,9 @@ async fn a_page_that_never_stops_asking_is_not_waited_for() {
     };
     let dir = tempfile::tempdir().unwrap();
     let again = "let k = 0; const img = pic.appendChild(new Image());
-const ask = () => { img.src = 'tea.png?t=' + k++; requestAnimationFrame(ask); };
+const next = () => { img.src = 'tea.png?t=' + k++; };
+img.onload = next;
+const ask = () => { next(); requestAnimationFrame(ask); };
 // Before that it could hold up the page's own `load` on a busy computer.
 onload = ask;";
     let (target, options) = film(dir.path(), 2, again);
@@ -440,6 +443,10 @@ onload = ask;";
     assert_eq!(frames.unwrap().count, 20);
     renderer.close_browsers().await;
     for (name, steps) in [("PNG", png), ("film", film)] {
+        assert!(
+            !steps.is_empty(),
+            "{name}: the log says nothing of the steps"
+        );
         let looks = steps.chunk_by(|a, b| (a.what == FILES) == (b.what == FILES));
         let looks: Vec<_> = looks
             .filter(|run| run[0].what == FILES)
