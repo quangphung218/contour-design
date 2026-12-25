@@ -493,9 +493,19 @@ struct Placed {
 /// Compares where the elements of `overrides` are now with where they were
 /// when the styles were tried.
 async fn place_overrides(base: &str, page: &str, file: &str, overrides: &[Override]) -> Placed {
+    let by_path = overrides.iter().filter(|o| !o.el.anchored());
+    read_places(base, page, file, by_path).await
+}
+
+async fn read_places<'a>(
+    base: &str,
+    page: &str,
+    file: &str,
+    overrides: impl Iterator<Item = &'a Override>,
+) -> Placed {
     let mut out = Placed::default();
     let mut seen: Vec<&ElementName> = Vec::new();
-    for o in overrides.iter().filter(|o| !o.el.anchored()) {
+    for o in overrides {
         if seen.contains(&&o.el) {
             continue;
         }
@@ -1077,38 +1087,21 @@ fn retext_overrides(overrides: &mut [Override], el: &ElementName, text: &str) {
     }
 }
 
-/// The elements of `whole` have new HTML in the source: the styles tried on
-/// them go with the text they have now.
-pub(super) fn rewritten(overrides: &mut [Override], whole: &[ElementEdit]) {
-    for ElementEdit { el, edit } in whole {
-        if overrides.iter().any(|o| o.el == *el)
-            && let Some(text) = edit.outer_html.as_deref().and_then(text_of_html)
-        {
-            retext_overrides(overrides, el, &text);
+/// The app wrote the page: the elements of `overrides` are where `moves`
+/// says, and read as it says.
+pub(super) fn follow_styles(moves: &[Moved], overrides: &mut [Override]) {
+    for o in overrides {
+        let Some(reads) =
+            mm::follow_place(moves, &mut o.el, &mut o.place).and_then(|m| m.to.as_ref())
+        else {
+            continue;
+        };
+        o.tag.clone_from(&reads.tag);
+        // The page's own text there is not the source's.
+        if !o.scripted {
+            o.text.clone_from(&reads.text);
         }
     }
-}
-
-/// The text of the first element of `html`, as the bridge prints it
-/// (`plainText`). In a `<template>` nothing of it runs or loads.
-fn text_of_html(html: &str) -> Option<String> {
-    use wasm_bindgen::JsCast;
-    let template = document().create_element("template").ok()?;
-    template.set_inner_html(html);
-    let content = js_sys::Reflect::get(&template, &"content".into()).ok()?;
-    let first = js_sys::Reflect::get(&content, &"firstElementChild".into()).ok()?;
-    let el: web_sys::Element = first.dyn_into().ok()?;
-    let code = el
-        .query_selector_all("script, style, template, noscript")
-        .ok()?;
-    for i in 0..code.length() {
-        if let Some(node) = code.item(i)
-            && let Some(parent) = node.parent_node()
-        {
-            let _ = parent.remove_child(&node);
-        }
-    }
-    el.text_content()
 }
 
 /// The text of `el` goes from `was` to `text` by an Undo or a Redo:
@@ -1261,18 +1254,55 @@ fn late_texts(
     out
 }
 
+/// What an Undo or a Redo of an edit does to how elements read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stepped {
+    /// This text, put in the page before the version comes back.
+    Text(mm::TextStep),
+    /// Anything, as elements got new HTML or went: the daemon's answer says
+    /// what each one is called and how it reads ([`Moved::to`]).
+    Told,
+    /// Nothing: styles and attributes are no text.
+    Same,
+}
+
+impl Stepped {
+    /// Each field of an edit is named here: a new kind of edit does not build
+    /// until it is said what its Undo does.
+    fn of(ElementEdit { el, edit }: &ElementEdit) -> Self {
+        let SourceEdit {
+            text,
+            outer_html,
+            remove,
+            style: _,
+            attributes: _,
+            selector: _,
+            expect_text,
+            expect_tag: _,
+            expect_place: _,
+        } = edit;
+        if *remove || outer_html.is_some() {
+            return Self::Told;
+        }
+        let Some(after) = text else {
+            return Self::Same;
+        };
+        debug_assert!(expect_text.is_some(), "a text is sent with the one before");
+        Self::Text(mm::TextStep {
+            el: el.clone(),
+            before: expect_text.clone().unwrap_or_default(),
+            after: after.clone(),
+        })
+    }
+}
+
 /// The texts `edits` change, for Undo.
 pub(super) fn text_steps(edits: &[ElementEdit]) -> Vec<mm::TextStep> {
-    edits
-        .iter()
-        .filter_map(|ElementEdit { el, edit: e }| {
-            Some(mm::TextStep {
-                el: el.clone(),
-                before: e.expect_text.clone()?,
-                after: e.text.clone()?,
-            })
-        })
-        .collect()
+    let texts = edits.iter().filter_map(|e| match Stepped::of(e) {
+        Stepped::Text(step) => Some(step),
+        Stepped::Told | Stepped::Same => None,
+    });
+    texts.collect()
 }
 
 /// A text edit sent to the source: what was around it, and the answer.
@@ -1746,6 +1776,29 @@ impl StudioCtx {
         .await;
     }
 
+    /// Before a write or a restore of `file` that may give elements other
+    /// names: only a style whose place is known goes with its element, and
+    /// that of one tried just now may not be read yet.
+    pub(super) async fn place_all_styles(self, file: &str) {
+        let tools = self.tools;
+        let Some(page) = tools.shown_page().filter(|_| self.shows(file)) else {
+            return;
+        };
+        let mut list = tools.overrides.get_untracked();
+        list.retain(|o| o.place.is_none());
+        if list.is_empty() {
+            return;
+        }
+        let placed = read_places(&self.base(), &page, file, list.iter()).await;
+        if self.shows(file) {
+            tools.overrides.update(|list| {
+                for o in list.iter_mut().filter(|o| o.place.is_none()) {
+                    o.place = placed.at.get(&o.el).copied();
+                }
+            });
+        }
+    }
+
     /// The elements of `file` that changes not written are kept for, with
     /// their places: a write says where it leaves them. None once the
     /// Studio is gone.
@@ -1783,11 +1836,7 @@ impl StudioCtx {
         let shown = self.active_untracked().as_deref() == Some(file);
         tools.manual.follow(file, shown, moves);
         if shown && tools.overrides.with_untracked(|l| !l.is_empty()) {
-            tools.overrides.update(|list| {
-                for o in list {
-                    mm::follow_place(moves, &o.el, &mut o.place);
-                }
-            });
+            tools.overrides.update(|list| follow_styles(moves, list));
         }
         if tools
             .failed_text
@@ -1795,7 +1844,7 @@ impl StudioCtx {
         {
             tools.failed_text.update(|list| {
                 for f in list.iter_mut().filter(|f| f.file == file) {
-                    mm::follow_place(moves, &f.el, &mut f.place);
+                    mm::follow_place(moves, &mut f.el, &mut f.place);
                 }
             });
         }
@@ -1805,7 +1854,14 @@ impl StudioCtx {
                 if place.is_none() {
                     continue;
                 }
-                mm::follow_place(moves, &m.el, &mut place);
+                // The text comes by the name of the page it is typed in. With
+                // another name since, it is refused, and kept.
+                let mut el = m.el.clone();
+                let mut to = place;
+                mm::follow_place(moves, &mut el, &mut to);
+                if el == m.el {
+                    place = to;
+                }
                 m.place.set(place.map_or(Found::Unknown, Found::At));
             }
         });
@@ -4111,6 +4167,99 @@ mod tests {
         assert_eq!(land(None), (0, 0, 1), "older than the file: later");
     }
 
+    /// Each kind of edit, and what its Undo does to how elements read.
+    #[test]
+    fn a_step_is_told_by_each_kind_of_edit() {
+        let of = |edit: SourceEdit| Stepped::of(&ElementEdit::new(named("p"), edit));
+        let one = |value: &str| BTreeMap::from([("x".to_owned(), Some(value.to_owned()))]);
+        let expects = SourceEdit {
+            expect_text: Some("Old".into()),
+            expect_tag: Some("p".into()),
+            expect_place: Some(ElementPlace::default()),
+            ..SourceEdit::default()
+        };
+        let text = SourceEdit {
+            text: Some("New".into()),
+            ..expects.clone()
+        };
+        let step = mm::TextStep {
+            el: named("p"),
+            before: "Old".into(),
+            after: "New".into(),
+        };
+        assert_eq!(of(text.clone()), Stepped::Text(step.clone()));
+        let html = SourceEdit {
+            outer_html: Some("<p>New</p>".into()),
+            ..expects.clone()
+        };
+        assert_eq!(of(html.clone()), Stepped::Told);
+        let gone = SourceEdit {
+            remove: true,
+            ..expects.clone()
+        };
+        assert_eq!(of(gone.clone()), Stepped::Told);
+        let style = SourceEdit {
+            style: one("red"),
+            ..expects.clone()
+        };
+        assert_eq!(of(style.clone()), Stepped::Same);
+        let attributes = SourceEdit {
+            attributes: one("a.html"),
+            ..expects.clone()
+        };
+        assert_eq!(of(attributes.clone()), Stepped::Same);
+        assert_eq!(of(expects), Stepped::Same);
+        let all = [text, html, gone, style, attributes];
+        let all = all.map(|edit| ElementEdit::new(named("p"), edit));
+        assert_eq!(text_steps(&all), [step], "the page is told of texts only");
+    }
+
+    /// New HTML in the page: a style goes to the name, the tag and the text
+    /// its element has then, and nothing else is moved.
+    #[test]
+    fn a_style_goes_by_the_new_name_of_its_element() {
+        let place = |own| ElementPlace {
+            own,
+            ..ElementPlace::default()
+        };
+        let at = |own, selector: &str| Override {
+            place: Some(place(own)),
+            ..ov(selector, "color", "Tea")
+        };
+        let moved = |el: &str, was, now, to: &str| Moved {
+            el: named(el),
+            was: place(was),
+            now: place(now),
+            to: Some(crate::element_name::Reads {
+                el: named(to),
+                tag: "h2".into(),
+                text: "Black".into(),
+            }),
+        };
+        // Both at once: the first takes the name the second had.
+        let moves = [moved("p2", 1, 11, "p1"), moved("p3", 2, 12, "p2")];
+        let scripted = Override {
+            scripted: true,
+            ..at(2, "p3")
+        };
+        let mut list = vec![at(1, "p2"), at(2, "p3"), scripted, at(9, "p2")];
+        follow_styles(&moves, &mut list);
+        let now: Vec<(String, &str, &str, u64)> = list
+            .iter()
+            .map(|o| (o.el.to_send(), &*o.tag, &*o.text, o.place.unwrap().own))
+            .collect();
+        assert_eq!(
+            now,
+            [
+                ("p1".to_owned(), "h2", "Black", 11),
+                ("p2".to_owned(), "h2", "Black", 12),
+                ("p2".to_owned(), "h2", "Tea", 12),
+                ("p2".to_owned(), "h1", "Tea", 9),
+            ],
+            "the last one was held at another place"
+        );
+    }
+
     /// An Undo while the page still loads: the page does not say how the
     /// elements with a style read then (#675 review).
     #[test]
@@ -4649,8 +4798,6 @@ mod tests {
         );
     }
 
-    /// #704: a script drew the element again between two styles. The one
-    /// tried last is written, as one edit, by the selector of now.
     /// A Save waits for the page's word on the styles it is to write, and
     /// for no other; one taken out since has its last word.
     #[test]
@@ -4677,6 +4824,8 @@ mod tests {
         assert!(tried[0].unfollowed);
     }
 
+    /// #704: a script drew the element again between two styles. The one
+    /// tried last is written, as one edit, by the selector of now.
     #[test]
     fn a_style_tried_after_a_script_drew_the_element_again_wins() {
         let name = |selector: &str| -> ElementName {

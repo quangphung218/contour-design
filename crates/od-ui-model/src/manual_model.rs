@@ -102,19 +102,22 @@ pub struct Step {
     pub texts: Vec<TextStep>,
     /// Where it left the elements other changes were kept for then.
     pub followed: Vec<Moved>,
-    /// What it wrote, if that moved no element: the daemon tells by it
-    /// where an undo or a redo leaves the elements held by then.
+    /// What it wrote: the daemon tells by it where an undo or a redo leaves
+    /// the elements held by then, and what they are called.
     pub edits: Vec<SourceEdit>,
 }
 
 impl Step {
     /// What its undo, or its redo, does to those places: the file is then
-    /// byte for byte what it was before the step, or after it.
+    /// byte for byte what it was before the step, or after it. Not of one the
+    /// step gave another name: only the daemon's answer says how it reads.
     #[must_use]
     pub fn moves(&self, undo: bool) -> Vec<Moved> {
         let mut out = self.followed.clone();
-        if undo {
-            for f in &mut out {
+        out.retain(|f| !f.renames());
+        for f in &mut out {
+            f.to = None;
+            if undo {
                 (f.was, f.now) = (f.now, f.now.then(f.was));
             }
         }
@@ -122,12 +125,21 @@ impl Step {
     }
 }
 
-/// A write of the app left `el`, held at `place`, where `moves` says.
-pub fn follow_place(moves: &[Moved], el: &ElementName, place: &mut Option<ElementPlace>) {
-    let to = moves.iter().find(|m| m.el == *el && Some(m.was) == *place);
-    if let Some(m) = to {
-        *place = Some(m.now);
+/// A write of the app left `el`, held at `place`, where `moves` says, by the
+/// name it says. Returns that move.
+pub fn follow_place<'a>(
+    moves: &'a [Moved],
+    el: &mut ElementName,
+    place: &mut Option<ElementPlace>,
+) -> Option<&'a Moved> {
+    let to = moves
+        .iter()
+        .find(|m| m.el == *el && Some(m.was) == *place)?;
+    *place = Some(to.now);
+    if let Some(reads) = &to.to {
+        el.clone_from(&reads.el);
     }
+    Some(to)
 }
 
 /// An element's text before and after a [`Step`].
@@ -379,10 +391,23 @@ impl DraftBook {
         self.ident.place
     }
 
-    /// The app wrote the file: the element, `el`, is where `moves`
-    /// says ([`follow_place`]).
-    pub fn follow(&mut self, moves: &[Moved], el: &ElementName) {
+    /// The app wrote the file: the element, `el`, is where `moves` says, by
+    /// that name ([`follow_place`]). Not how it reads now: a change typed over
+    /// what the element was is refused, not written over what it is.
+    pub fn follow(&mut self, moves: &[Moved], el: &mut ElementName) {
         follow_place(moves, el, &mut self.ident.place);
+    }
+
+    /// What a write to the element expects of the source: its text and place.
+    #[must_use]
+    pub fn expects(&self) -> (String, Option<ElementPlace>) {
+        (self.ident.text.clone(), self.ident.place)
+    }
+
+    /// Its HTML as the source had it when that field was last clean.
+    #[must_use]
+    pub fn html(&self) -> &str {
+        self.clean.as_ref().map_or("", |clean| &clean.html)
     }
 
     /// The tag of the element last read.
@@ -1109,7 +1134,7 @@ mod tests {
             before,
             after: 2,
         };
-        let p = ElementName::of_source("p");
+        let mut p = ElementName::of_source("p");
         let step = Step {
             label: String::new(),
             before: "v1".into(),
@@ -1119,18 +1144,66 @@ mod tests {
                 el: p.clone(),
                 was: at(1, false),
                 now: at(9, true),
+                to: None,
             }],
             edits: Vec::new(),
         };
+        let mut a = ElementName::of_source("a");
         let mut place = Some(at(1, false));
-        follow_place(&step.moves(false), &ElementName::of_source("a"), &mut place);
+        follow_place(&step.moves(false), &mut a, &mut place);
         assert_eq!(place, Some(at(1, false)), "another element's");
-        follow_place(&step.moves(false), &p, &mut place);
+        follow_place(&step.moves(false), &mut p, &mut place);
         assert_eq!(place, Some(at(9, true)));
-        follow_place(&step.moves(true), &p, &mut place);
+        follow_place(&step.moves(true), &mut p, &mut place);
         assert_eq!(place, Some(at(1, true)), "told by its place for good");
         let mut other = Some(at(5, true));
-        follow_place(&step.moves(false), &p, &mut other);
+        follow_place(&step.moves(false), &mut p, &mut other);
         assert_eq!(other, Some(at(5, true)), "held at another place");
+    }
+
+    /// New HTML gave the element another name: a draft for it goes on by that
+    /// name, still over what it read as. The step alone does not say how the
+    /// element reads once it is undone, so it moves it nowhere.
+    #[test]
+    fn a_draft_goes_with_its_element_renamed() {
+        let at = |own| ElementPlace {
+            own,
+            ..ElementPlace::default()
+        };
+        let source = SourceElementResponse {
+            tag: "p".into(),
+            text: "Two".into(),
+            place: Some(at(1)),
+            ..SourceElementResponse::default()
+        };
+        let mut book = DraftBook::default();
+        let mut typed = book.read(&Drafts::default(), &source, false);
+        typed.href = "a.html".into();
+        let (mut el, now) = (
+            ElementName::of_source("p:nth-of-type(2)"),
+            ElementName::of_source("p:nth-of-type(1)"),
+        );
+        let moved = Moved {
+            el: el.clone(),
+            was: at(1),
+            now: at(2),
+            to: Some(crate::element_name::Reads {
+                el: now.clone(),
+                tag: "p".into(),
+                text: "Black".into(),
+            }),
+        };
+        book.follow(std::slice::from_ref(&moved), &mut el);
+        assert_eq!(el, now);
+        assert_eq!(book.expects(), ("Two".to_owned(), Some(at(2))));
+        let step = Step {
+            label: String::new(),
+            before: "v1".into(),
+            after: "v2".into(),
+            texts: Vec::new(),
+            followed: vec![moved],
+            edits: Vec::new(),
+        };
+        assert_eq!((step.moves(true), step.moves(false)), (vec![], vec![]));
     }
 }

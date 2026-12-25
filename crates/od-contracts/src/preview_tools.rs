@@ -448,6 +448,20 @@ pub struct FollowedPlace {
     pub selector: String,
     pub was: ElementPlace,
     pub now: ElementPlace,
+    /// Only when elements got new HTML or went: that may change what any
+    /// element is called and how it reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<FollowedName>,
+}
+
+/// What a followed element is in the source it was left in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedName {
+    /// As the bridge names it once that source is loaded.
+    pub selector: String,
+    pub tag: String,
+    /// The start of its text, as the bridge sends it.
+    pub text: String,
 }
 
 /// Outcome of the deliverable check (spec 1.2, P1).

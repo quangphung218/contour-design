@@ -16,6 +16,10 @@
 //   on the element it was for;
 // - styles tried on two elements stay over a text edit, its Undo and a file
 //   switch, and are written in one step;
+// - new HTML and a delete take the styles tried on, in, around and beside the
+//   element along, by the names the elements have then, over Save, Undo and
+//   Redo; one whose element went is dropped, and that is said;
+// - "Show chat" covers no part of the strip, whatever its height;
 // - the keyboard does it all, and Esc goes back one step at a time;
 // - the mode off, the page works as before;
 // - a text a script of the page makes says so at the first click and is not
@@ -2664,6 +2668,329 @@ Object.assign(CASES, {
       await s.frame.locator('#title', { hasText: 'Tea house' }).waitFor();
       await s.settled();
     }
+  },
+
+  /** A style tried on an element, on one in it, on one around it or on one
+   * beside it, and new HTML saved: the style goes with its element, by the
+   * name that one has then, over the Save, its Undo and its Redo. Only where
+   * the element went is it dropped, and that is said. */
+  async htmlkeeps(s) {
+    const color = 'rgb(1, 2, 3)';
+    const card = (inner) => `<div class="card">${inner}</div>`;
+    const [green, leaf] = ['<h2>Green tea</h2>', '<p class="leaf">Fresh leaf.</p>'];
+    // What has the style, its tag, what is typed over, its tag and its HTML
+    // then; the element that has the style after it, or none.
+    const cases = {
+      'its text, class and a child': ['#title', 'h1', '#title', 'h1', '<h1 id="title" class="big">Tea <b>shop</b></h1>', '#title'],
+      'its tag': ['#title', 'h1', '#title', 'h1', '<h2 id="title">Tea house</h2>', 'h2#title'],
+      'the text of one in it': ['.card h2', 'h2', '.card', 'div', card(`<h2>Black tea</h2>${leaf}`), '.card h2'],
+      'the tag around it, and one more before it': ['.leaf', 'p', '.card', 'div', `<section class="card"><p>New</p>${green}${leaf}</section>`, 'section .leaf'],
+      'the text and tag of one in it': ['.card', 'div', '.card h2', 'h2', '<h3>Black tea</h3>', '.card'],
+      'the tag of one beside it': ['body > p:nth-of-type(2)', 'p', 'body > p:nth-of-type(1)', 'p', '<div id="first">First words.</div>', '#first + p'],
+      'one in it gone, and one like it at the end': ['.card h2', 'h2', '.card', 'div', card(`${leaf}<h2>Black tea</h2>`), null],
+    };
+    const start = async () => {
+      s.write('index.html', PAGE);
+      await s.settled();
+    };
+    await s.edit();
+    for (const [what, [styled, tag, typed, typedTag, html, after]] of Object.entries(cases)) {
+      const press = async (selector, name) => {
+        await s.frame.locator(selector).first().click(selector === '.card' ? { position: { x: 4, y: 4 } } : {});
+        await s.picked(name);
+        await sleep(150);
+      };
+      // One in it, or it: the Save leaves the style out. Any other one goes
+      // with the Save, so there it is tried after it.
+      const inside = await s.frame.locator(styled).first().evaluate((e, out) => e.closest(out) !== null, typed);
+      if (inside) {
+        await press(styled, tag);
+        await s.style('color', color);
+      }
+      await press(typed, typedTag);
+      await s.view('html');
+      await s.id('manual-html').fill(html);
+      await s.all(false);
+      const colored = () => s.frame.locator('body *').evaluateAll((all) => all.filter((e) => e.style.color).map((e) => e.outerHTML));
+      const kept = async (step, selector) => {
+        await s.settled();
+        await until(async () => (await s.changes()) === 1 || s.changes(), `${what}, ${step}: the style is still a change`);
+        await until(async () => (await s.css(selector, 'color')) === color || s.css(selector, 'color'), `${what}, ${step}: the style on its element`);
+        assert.equal((await colored()).length, 1, `${what}, ${step}: ${await colored()}`);
+        assert.equal(await s.id('tool-status').count(), 0, `${what}, ${step}: a change dropped`);
+      };
+      await s.id('manual-save').click();
+      await s.has(html);
+      if (after) {
+        if (!inside) {
+          await s.settled();
+          await s.frame.locator(after).first().click(after === '.card' ? { position: { x: 4, y: 4 } } : {});
+          await sleep(150);
+          await s.style('color', color);
+        }
+        await kept('Save', after);
+        await s.id('manual-undo').click();
+        await until(async () => s.file() === PAGE, `${what}: undone`);
+        await kept('Undo', styled);
+        await s.id('manual-redo').click();
+        await s.has(html);
+        await kept('Redo', after);
+        // The strip takes it for a change of that element, and Save writes it there.
+        await s.frame.locator(after).first().click(after === '.card' ? { position: { x: 4, y: 4 } } : {});
+        await until(async () => (await (await s.field('color')).inputValue()) === color || (await s.field('color')).inputValue(), `${what}: the field of its element`);
+        await s.all(false);
+        await s.id('manual-save').click();
+        await until(async () => (await s.changes()) === 0 || s.changes(), `${what}: saved`);
+        await s.settled();
+        assert.equal(await s.frame.locator(after).first().getAttribute('style'), `color: ${color}`, what);
+        assert.equal(s.file().split(' style=').length, 2, `${what}: ${s.file()}`);
+      } else {
+        await s.settled();
+        await s.id('tool-status').waitFor();
+        assert.equal(await s.changes(), 0, what);
+        assert.deepEqual(await colored(), [], `${what}: the style on another element`);
+      }
+      await start();
+    }
+    // One above it goes and comes back, and one in it.
+    for (const [styled, tag, gone, after] of [
+      ['body > p:nth-of-type(3)', 'p', 'body > p:nth-of-type(1)', 'body > p:nth-of-type(2)'],
+      ['.card', 'div', '.leaf', '.card'],
+    ]) {
+      await s.frame.locator(styled).click(tag === 'div' ? { position: { x: 4, y: 4 } } : {});
+      await s.picked(tag);
+      await s.style('color', color);
+      await s.pick(gone, 'p');
+      await s.id('manual-delete').click();
+      await until(async () => s.file() !== PAGE, 'deleted');
+      for (const [step, at] of [['Delete', after], ['Undo', styled]]) {
+        if (step === 'Undo') {
+          await s.id('manual-undo').click();
+          await until(async () => s.file() === PAGE, 'the delete undone');
+        }
+        await s.settled();
+        await until(async () => (await s.css(at, 'color')) === color || s.css(at, 'color'), `${step} of ${gone}: the style on its element`);
+        assert.equal(await s.changes(), 1, `${step} of ${gone}`);
+      }
+      await s.id('manual-discard').click();
+      await until(async () => (await s.changes()) === 0, 'discarded');
+    }
+    // Named by its own `data-od-id`, its name does not say that it is in the
+    // card: it is not written under the new HTML, where it would be lost.
+    s.write('index.html', PAGE.replace(green, '<h2 data-od-id="green">Green tea</h2>'));
+    await s.settled();
+    await s.pick('.card h2', 'h2');
+    await s.style('color', color);
+    await s.frame.locator('.card').click({ position: { x: 4, y: 4 } });
+    await s.picked('div');
+    await s.view('html');
+    await s.id('manual-html').fill(card(`<h2 data-od-id="green">Black tea</h2>${leaf}`));
+    await s.id('manual-save').click();
+    await s.has('Black tea');
+    await s.settled();
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'a style under the new HTML is still a change');
+    await s.id('manual-save').click();
+    await s.has(`<h2 data-od-id="green" style="color: ${color}">Black tea</h2>`);
+  },
+
+  /** Several changes at once and in a row: each goes by the names of then. */
+  async htmlnames(s) {
+    const color = 'rgb(1, 2, 3)';
+    const typeHtml = async (selector, tag, html) => {
+      await s.pick(selector, tag);
+      await s.view('html');
+      await s.id('manual-html').fill(html);
+      await s.all(false);
+    };
+    const kept = async (selector, step, n = 1) => {
+      await s.settled();
+      await until(async () => (await s.changes()) === n || s.changes(), `${step}: the changes left`);
+      await until(async () => (await s.css(selector, 'color')) === color || s.css(selector, 'color'), `${step}: the style on ${selector}`);
+      assert.equal(await s.id('tool-status').count(), 0, `${step}: a change dropped`);
+    };
+    const history = async (button, done) => {
+      await s.id(button).click();
+      await until(async () => done(s.file()) || s.file(), button);
+    };
+    await s.edit();
+    // One Save: another tag, a style after it that is written, and a style on
+    // that element, left out and kept.
+    await s.pick('body > p:nth-of-type(2)', 'p');
+    await s.style('color', 'rgb(9, 9, 9)');
+    await s.pick('body > p:nth-of-type(1)', 'p');
+    await s.style('color', color);
+    await typeHtml('body > p:nth-of-type(1)', 'p', '<h2>First words.</h2>');
+    await s.id('manual-save').click();
+    await s.has('<h2>First words.</h2>');
+    await s.has('<p style="color: rgb(9, 9, 9)">Second words.</p>');
+    await kept('body > h2', 'one Save');
+    const first = s.file();
+    // A second step that names the same element otherwise, both undone. The
+    // style is tried after them: a Save would write it.
+    await s.id('manual-discard').click();
+    await until(async () => (await s.changes()) === 0, 'discarded');
+    await typeHtml('#title', 'h1', '<h2 id="title">Tea house</h2>');
+    await s.id('manual-save').click();
+    await s.has('<h2 id="title">Tea house</h2>');
+    await s.settled();
+    await s.pick('body > h2:nth-of-type(2)', 'h2');
+    await s.style('color', color);
+    await kept('body > h2:nth-of-type(2)', 'a second step');
+    const second = s.file();
+    await history('manual-undo', (f) => f === first);
+    await kept('body > h2', 'one undone');
+    await history('manual-undo', (f) => f === PAGE);
+    await kept('body > p:nth-of-type(1)', 'both undone');
+    await history('manual-redo', (f) => f === first);
+    await history('manual-redo', (f) => f === second);
+    await kept('body > h2:nth-of-type(2)', 'both redone');
+    await s.id('manual-discard').click();
+    s.write('index.html', PAGE);
+    await s.settled();
+    // An address typed for an element, and one above it gets another tag: it
+    // is written on the next Save.
+    await s.pick('body > p:nth-of-type(3)', 'p');
+    await s.view('attributes');
+    await s.id('manual-attributes').fill('{"title":"Third"}');
+    await s.all(false);
+    await typeHtml('body > p:nth-of-type(1)', 'p', '<div>First words.</div>');
+    await s.pick('body > p:nth-of-type(2)', 'p');
+    await s.id('manual-save').click();
+    await s.has('<div>First words.</div>');
+    await s.has('<p title="Third">Third words.</p>');
+    await s.settled();
+    // The element picked goes by its name of now.
+    await until(async () => (await s.id('manual-read-error').count()) === 0, 'the picked element is read');
+    await s.style('color', color);
+    await s.id('manual-save').click();
+    await s.has(`<p style="color: ${color}">Second words.</p>`);
+    s.write('index.html', PAGE);
+    await s.settled();
+    // A delete whose answer comes after the page has loaded again.
+    await s.pick('body > p:nth-of-type(3)', 'p');
+    await s.style('color', color);
+    await s.pick('body > p:nth-of-type(1)', 'p');
+    let release = () => {};
+    let answered = () => {};
+    const done = new Promise((r) => { answered = r; });
+    await s.page.route(/\/source-edits$/, async (route) => {
+      const response = await route.fetch();
+      answered();
+      await new Promise((r) => { release = r; });
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await s.id('manual-delete').click();
+    await done;
+    await s.frame.locator('p', { hasText: 'First words.' }).waitFor({ state: 'detached' });
+    await sleep(400);
+    release();
+    await kept('body > p:nth-of-type(2)', 'a late answer');
+  },
+
+  /** A text typed, a link and a size changed on one element while the page has
+   * no key yet, and Save pressed: all of it is written, and nothing fails. */
+  async typedload(s) {
+    await s.edit();
+    await s.pick('#link', 'a');
+    const key = await s.hold(/\/edit-keys\//);
+    s.write('index.html', s.file().replace('First words.', 'Their words.'));
+    await key.sent();
+    await s.frame.locator('p', { hasText: 'Their words.' }).waitFor();
+    await s.id('manual-href').fill('menu.html');
+    await s.style('font-size', '30px');
+    await s.retype('#link');
+    await s.page.keyboard.type('See the menu');
+    await s.id('manual-save').click();
+    await sleep(300);
+    key.release();
+    await s.has('>See the menu</a>');
+    await s.has('<a id="link" href="menu.html" style="font-size: 30px">See the menu</a>');
+    await until(async () => (await s.changes()) === 0 || s.changes(), 'all of it saved');
+    assert.equal(await s.id('manual-error').count(), 0, 'Save said that it failed');
+    // HTML typed before the text: it holds the text of before, and does not
+    // go over the new one.
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await s.view('html');
+    await s.id('manual-html').fill('<h1 id="title" class="big">Tea house</h1>');
+    await s.all(false);
+    await s.pick('#link', 'a');
+    // The page that loads says late whether it follows it: Save waits, and
+    // the text is written first.
+    await s.style('color', 'rgb(1, 2, 3)');
+    const again = await s.hold(/\/edit-keys\//);
+    s.write('index.html', s.file().replace('Their words.', 'First words.'));
+    await again.sent();
+    await s.frame.locator('p', { hasText: 'First words.' }).waitFor();
+    await s.retype('#title');
+    await s.page.keyboard.type('Coffee house');
+    await s.id('manual-save').click();
+    await sleep(300);
+    again.release();
+    // Whichever is written first, the text stays.
+    await s.has('Coffee house</h1>');
+    await sleep(600);
+    assert.ok(s.file().includes('Coffee house</h1>'), 'the HTML went over the text typed');
+  },
+
+  /** The chat hidden: "Show chat" is on no part of the strip, nor on the bar
+   * above the page. Out of the mode it is in its corner. */
+  async showchat(s) {
+    const box = (locator) => locator.boundingBox();
+    const button = s.id('show-chat');
+    await s.id('conversation-menu').click();
+    await s.id('collapse-chat').click();
+    await button.waitFor();
+    const corner = async (label) => {
+      const [b, pane] = [await box(button), await box(s.id('preview-pane'))];
+      assert.deepEqual([b.x - pane.x, pane.y + pane.height - b.y - b.height].map(Math.round), [12, 12], `${label}: out of its corner`);
+    };
+    const clear = async (label) => {
+      await sleep(80);
+      const b = await box(button);
+      for (const part of ['.edit-strip', '.preview-top']) {
+        const p = await box(s.page.locator(part));
+        assert.ok(b.y + b.height <= p.y || b.y >= p.y + p.height, `${label}: ${JSON.stringify(b)} on ${part} ${JSON.stringify(p)}`);
+      }
+      const top = await button.evaluate((e) => {
+        const r = e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      });
+      assert.ok(top, `${label}: covered`);
+    };
+    for (const [width, height, strip] of [[1360, 860, 134], [900, 600, 199]]) {
+      await s.page.setViewportSize({ width, height });
+      const size = `${width}×${height}`;
+      await corner(size);
+      await s.edit();
+      await clear(`${size}, nothing picked`);
+      await s.pick('#title', 'h1');
+      const main = await box(s.page.locator('.edit-strip'));
+      assert.ok(Math.abs(main.height - strip) <= 2, `${size}: the strip is ${main.height} px high`);
+      await clear(size);
+      await s.all();
+      await clear(`${size}, all properties`);
+      // Lines on top of it, as many as show at once.
+      for (const open of [true, false]) {
+        await s.all(open);
+        for (let n = 1; n <= 3; n += 1) {
+          await s.page.locator('.edit-strip').evaluate((strip) => {
+            const lines = strip.querySelector('.strip-lines') ?? strip.insertAdjacentElement('afterbegin', Object.assign(document.createElement('div'), { className: 'strip-lines' }));
+            lines.append(Object.assign(document.createElement('div'), { className: 'strip-line test-line', textContent: 'A line' }));
+          });
+          await clear(`${size}, ${open ? 'all properties, ' : ''}${n} lines`);
+        }
+        await s.page.screenshot({ path: `${OUT}edit-show-chat-${s.page.context().browser().browserType().name()}-${width}-${open ? 'all' : 'strip'}.png` });
+        await s.page.locator('.test-line').evaluateAll((all) => all.forEach((e) => e.remove()));
+      }
+      await s.id('edit-mode').click();
+      await s.id('manual-edit-panel').waitFor({ state: 'detached' });
+      await corner(`${size}, the mode off`);
+    }
+    await s.edit();
+    await button.click();
+    await s.id('conversation-menu').waitFor();
+    assert.equal(await button.count(), 0);
   },
 
   /** Inner space, one side after it, then Inner space back: Discard leaves

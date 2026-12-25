@@ -48,6 +48,8 @@ struct Mark {
     within: Within,
     nth: usize,
     tag: String,
+    /// Its `data-od-id`.
+    id: Option<String>,
 }
 
 #[derive(Default)]
@@ -58,13 +60,22 @@ struct Reader {
     marks: Vec<Mark>,
     has_html: bool,
     has_body: bool,
+    /// The `data-od-id` of `html`, `head` and `body`.
+    root_ids: HashMap<String, String>,
 }
 
 impl Reader {
-    fn start(&mut self, tag: String, at: usize, holds: bool) -> usize {
+    fn start(&mut self, tag: String, at: usize, holds: bool, id: Option<String>) -> usize {
         self.serial += 1;
         self.has_html |= tag == "html";
         self.has_body |= tag == "body";
+        if let Some(id) = &id
+            && matches!(tag.as_str(), "html" | "head" | "body")
+        {
+            self.root_ids
+                .entry(tag.clone())
+                .or_insert_with(|| id.clone());
+        }
         let children = match self.open.last_mut() {
             Some(parent) => &mut parent.children,
             None => &mut self.top,
@@ -85,6 +96,7 @@ impl Reader {
                 within,
                 nth,
                 tag: tag.clone(),
+                id,
             });
         }
         if holds {
@@ -142,25 +154,71 @@ impl Reader {
             Within::Nothing => return None,
         })
     }
+
+    /// What the bridge calls mark `n` (`sourceSelector`): its path from the
+    /// nearest `data-od-id`, or from the root.
+    fn name(&self, n: usize) -> Option<String> {
+        let mut steps = Vec::new();
+        let mut at = self.marks.get(n)?;
+        loop {
+            if let Some(id) = &at.id {
+                steps.push(by_id(id));
+                break;
+            }
+            steps.push(format!("{}:nth-of-type({})", at.tag, at.nth));
+            if let Within::Marked(up) = at.within {
+                at = self.marks.get(up)?;
+                continue;
+            }
+            let root = self.root(at.within)?;
+            if let Some(id) = self.root_ids.get(&root) {
+                steps.push(by_id(id));
+                break;
+            }
+            if root != "html" {
+                steps.push(format!("{root}:nth-of-type(1)"));
+            }
+            steps.push(
+                self.root_ids
+                    .get("html")
+                    .map_or("html".to_owned(), |id| by_id(id)),
+            );
+            break;
+        }
+        steps.reverse();
+        Some(steps.join(" > "))
+    }
 }
 
-/// `html` with a mark on each start tag that can be edited; every other byte
-/// stays. None when it cannot be parsed for sure: its elements cannot be
-/// read from the source either.
-///
-/// A mark is the element's number, what it is in (a number, or `body`,
-/// `head`, `html`), and which one of its tag it is there. The bridge makes
-/// the element's path of these, not of the page: where a tag is left open,
-/// the browser puts what follows elsewhere than `source_patch` reads it (a
-/// `<p>` ends at a `<div>`), and the same path names another element.
-#[must_use]
-pub fn mark_elements(html: &[u8]) -> Option<Vec<u8>> {
+/// The step of the element with the `data-od-id` `id` (the bridge's
+/// `quoteAttr`).
+fn by_id(id: &str) -> String {
+    let id = id.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("[data-od-id=\"{id}\"]")
+}
+
+/// What the bridge calls each element of `html` it may edit, by the byte its
+/// start tag begins at.
+pub(crate) fn names(html: &str) -> Option<HashMap<usize, String>> {
+    let reader = read(html.as_bytes())?;
+    let reader = reader.borrow();
+    let named = reader.marks.iter().enumerate().filter_map(|(n, mark)| {
+        let start = mark.at - 1 - mark.tag.len();
+        Some((start, reader.name(n)?))
+    });
+    Some(named.collect())
+}
+
+fn read(html: &[u8]) -> Option<Rc<RefCell<Reader>>> {
     let reader = Rc::new(RefCell::new(Reader::default()));
     let read = Rc::clone(&reader);
     let handlers = ElementContentHandlers::default().element(move |el: &mut Element<'_, '_>| {
         let tag = el.tag_name();
         let at = el.source_location().bytes().start + 1 + tag.len();
-        let serial = read.borrow_mut().start(tag, at, el.can_have_content());
+        let id = el
+            .get_attribute("data-od-id")
+            .map(|id| html_escape::decode_html_entities(&id).into_owned());
+        let serial = read.borrow_mut().start(tag, at, el.can_have_content(), id);
         if let Some(handlers) = el.end_tag_handlers() {
             let read = Rc::clone(&read);
             handlers.push(Box::new(move |_: &mut EndTag<'_>| {
@@ -175,6 +233,21 @@ pub fn mark_elements(html: &[u8]) -> Option<Vec<u8>> {
     let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
     rewriter.write(html).ok()?;
     rewriter.end().ok()?;
+    Some(reader)
+}
+
+/// `html` with a mark on each start tag that can be edited; every other byte
+/// stays. None when it cannot be parsed for sure: its elements cannot be
+/// read from the source either.
+///
+/// A mark is the element's number, what it is in (a number, or `body`,
+/// `head`, `html`), and which one of its tag it is there. The bridge makes
+/// the element's path of these, not of the page: where a tag is left open,
+/// the browser puts what follows elsewhere than `source_patch` reads it (a
+/// `<p>` ends at a `<div>`), and the same path names another element.
+#[must_use]
+pub fn mark_elements(html: &[u8]) -> Option<Vec<u8>> {
+    let reader = read(html)?;
     let reader = reader.borrow();
     let mut out = Vec::with_capacity(html.len() + reader.marks.len() * (MARK_ATTR.len() + 24));
     let mut from = 0;

@@ -19,6 +19,7 @@
 //! exact byte span (start tag to end tag), so the rest stays byte-identical
 //! and an element whose end tag the source leaves implied is refused.
 
+use crate::source_follow::follow_written;
 use lol_html::html_content::{ContentType, Element, EndTag, TextChunk};
 use lol_html::{DocumentContentHandlers, ElementContentHandlers, HtmlRewriter, Selector, Settings};
 use od_contracts::{
@@ -29,7 +30,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Elements whose text is code, never prose.
-const RAW_TEXT_TAGS: [&str; 4] = ["script", "style", "template", "noscript"];
+pub(crate) const RAW_TEXT_TAGS: [&str; 4] = ["script", "style", "template", "noscript"];
 /// Longest selector accepted (the bridge's paths stay far below).
 const MAX_SELECTOR_LEN: usize = 2048;
 /// Longest attribute value and replacement HTML accepted.
@@ -340,7 +341,7 @@ fn reads_like(a: &str, b: &str) -> bool {
 }
 
 /// Byte span of the one element `target` names.
-fn whole_span(html: &str, target: &Target) -> Result<(usize, usize), PatchError> {
+pub(crate) fn whole_span(html: &str, target: &Target) -> Result<(usize, usize), PatchError> {
     match span(html, &target.selector) {
         // Its end is not in the source: all after its start tag counts as
         // after it.
@@ -350,7 +351,7 @@ fn whole_span(html: &str, target: &Target) -> Result<(usize, usize), PatchError>
 }
 
 /// Where the one element `target` names is in the source.
-fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchError> {
+pub(crate) fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchError> {
     let (start, end) = whole_span(html, target)?;
     let text = read_text(target);
     let twin = readings(html, &target.tag)?
@@ -365,8 +366,7 @@ fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchError> {
 }
 
 /// Where the write that made `after` of `before` left the elements `held`:
-/// only those that were still the same ones right before it, and whose path
-/// it did not change.
+/// only those that were still the same ones right before it.
 #[must_use]
 pub fn follow_places(
     before: &str,
@@ -374,41 +374,16 @@ pub fn follow_places(
     edits: &[SourceEdit],
     held: &[HeldPlace],
 ) -> Vec<FollowedPlace> {
-    // Text, styles and attributes move no element. An element's new HTML
-    // moves those inside it, and all with another tag; a removal moves all.
-    let replaced = match edits {
-        [
-            SourceEdit {
-                outer_html: Some(html),
-                selector,
-                ..
-            },
-        ] => {
-            let span_in = |page: &str| {
-                let target = locate(page, selector).ok()?;
-                Some((whole_span(page, &target).ok()?, target.tag))
-            };
-            match (span_in(before), span_in(after)) {
-                // The new one, not the next that took its path.
-                (Some(((from, to), was)), Some(((at, _), now)))
-                    if was == now && (from..from + html.len()).contains(&at) =>
-                {
-                    Some((from, to))
-                }
-                _ => return Vec::new(),
-            }
-        }
-        _ if !in_place(edits) => return Vec::new(),
-        _ => None,
-    };
+    if held.is_empty() {
+        return Vec::new();
+    }
+    if !in_place(edits) {
+        return follow_written(before, after, edits, false, held);
+    }
+    // Text, styles and attributes move no element.
     let follow = |h: &HeldPlace| {
-        let target = locate(before, &h.selector).ok()?;
-        let was = place(before, &target).ok()?;
-        let (start, _) = whole_span(before, &target).ok()?;
-        if replaced.is_some_and(|(from, to)| from < start && start < to)
-            || h.place.own != was.own
-            || !ElementPlace::same_element(Some(&h.place), Some(&was))
-        {
+        let was = place(before, &locate(before, &h.selector).ok()?).ok()?;
+        if h.place.own != was.own || !ElementPlace::same_element(Some(&h.place), Some(&was)) {
             return None;
         }
         Some(FollowedPlace {
@@ -417,6 +392,7 @@ pub fn follow_places(
             now: h
                 .place
                 .then(place(after, &locate(after, &h.selector).ok()?).ok()?),
+            named: None,
         })
     };
     held.iter().filter_map(follow).collect()
@@ -432,9 +408,8 @@ pub fn in_place(edits: &[SourceEdit]) -> bool {
 /// Where a restore that puts the page `after` over `before` leaves the
 /// elements `held`: only those still the same ones right before it. `edits`
 /// are those of the step it undoes or redoes, as the app says. None is
-/// followed unless they moved no element and do make one page of the other:
-/// the two pages alone do not tell a text typed from elements that changed
-/// places.
+/// followed unless they do make one page of the other: the two pages alone do
+/// not tell a text typed from elements that changed places.
 #[must_use]
 pub fn follow_restore(
     before: &str,
@@ -443,10 +418,17 @@ pub fn follow_restore(
     held: &[HeldPlace],
 ) -> Vec<FollowedPlace> {
     let makes = |from: &str, to: &str| apply_edits(from, edits).is_ok_and(|out| out == to);
-    if held.is_empty() || !in_place(edits) || !(makes(after, before) || makes(before, after)) {
-        return Vec::new();
+    if held.is_empty() {
+        Vec::new()
+    } else if makes(before, after) {
+        follow_places(before, after, edits, held)
+    } else if !makes(after, before) {
+        Vec::new()
+    } else if in_place(edits) {
+        follow_places(before, after, edits, held)
+    } else {
+        follow_written(before, after, edits, true, held)
     }
-    follow_places(before, after, edits, held)
 }
 
 /// Byte span of the start tag of the element `selector` matches.
@@ -559,7 +541,7 @@ fn has_double(html: &str, target: &Target) -> Result<bool, PatchError> {
 
 /// Whether `selector` names its element by its own `data-od-id`: that name
 /// says which one it is, wherever it is.
-fn named(selector: &str) -> bool {
+pub(crate) fn named(selector: &str) -> bool {
     selector
         .rsplit(" > ")
         .next()
@@ -767,7 +749,7 @@ fn check_attribute(name: &str, value: Option<&str>) -> Result<(), PatchError> {
 
 /// The one source element an edit addresses.
 #[derive(Debug)]
-struct Target {
+pub(crate) struct Target {
     selector: String,
     tag: String,
     descendants: usize,
@@ -818,7 +800,7 @@ fn has_element(html: &str, tag: &str) -> Result<bool, PatchError> {
     Ok(scan(html, tag)?.matches > 0)
 }
 
-fn locate(html: &str, selector: &str) -> Result<Target, PatchError> {
+pub(crate) fn locate(html: &str, selector: &str) -> Result<Target, PatchError> {
     let selector = selector.trim();
     if selector.is_empty() || selector.len() > MAX_SELECTOR_LEN {
         return Err(PatchError::InvalidSelector(selector.to_owned()));
@@ -1103,13 +1085,13 @@ fn merge_style(current: &str, edit: &SourceEdit) -> String {
         .join("; ")
 }
 
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Decodes the source text's character references (every HTML5 named
 /// one, and numeric ones), so it compares with what the browser rendered.
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     html_escape::decode_html_entities(s).into_owned()
 }
 
@@ -1288,7 +1270,9 @@ mod tests {
             let edits = [edit];
             let out = apply_edits(&page, &edits).unwrap();
             let selector = selector.to_owned();
-            follow_places(&page, &out, &edits, &[HeldPlace { selector, place }]).len()
+            let held = [HeldPlace { selector, place }];
+            let followed = follow_places(&page, &out, &edits, &held).pop()?;
+            Some(followed.named.map_or(followed.selector, |n| n.selector))
         };
         let named = |edit: SourceEdit| SourceEdit {
             expect_place: Some(read_place(&page, &edit.selector)),
@@ -1296,19 +1280,25 @@ mod tests {
         };
         // Not one that was another before the write already.
         let other = read_place(&page, &at("p", 1));
-        assert_eq!(follow(text(1, "First"), &price, other), 0);
-        // A path a removal or another tag moved names another one.
+        assert_eq!(follow(text(1, "First"), &price, other), None);
+        // After a removal or another tag its path names another one.
         assert_eq!(
             follow(named(whole(&at("p", 1), None)), &price, held.place),
-            0
+            Some(at("p", 1))
         );
         let new = |html| named(whole(&at("p", 1), Some(html)));
-        assert_eq!(follow(new("<div>10 USD</div>"), &price, held.place), 0);
-        assert_eq!(follow(new("<p>1 <b>USD</b></p>"), &price, held.place), 1);
-        // Inside the new HTML, a path may name anything.
+        assert_eq!(
+            follow(new("<div>10 USD</div>"), &price, held.place),
+            Some(at("p", 1))
+        );
+        assert_eq!(
+            follow(new("<p>1 <b>USD</b></p>"), &price, held.place),
+            Some(price.clone())
+        );
+        // One of those alike in the new HTML went: which one is not known.
         let body = "html > body:nth-of-type(1)";
         let edit = whole(body, Some("<body><p>10 USD</p><p>10 USD</p></body>"));
-        assert_eq!(follow(edit, &price, held.place), 0);
+        assert_eq!(follow(edit, &price, held.place), None);
     }
 
     /// A style tried after two texts were typed, then both undone and redone
@@ -1366,9 +1356,10 @@ mod tests {
         assert_eq!(follow_restore(&pages[2], &pages[1], &steps[1], &other), []);
     }
 
-    /// An undo that takes out, puts back or swaps elements names none.
+    /// An undo that takes out, puts back or swaps elements names each by its
+    /// own path, and none if the app does not say what the step wrote.
     #[test]
-    fn a_restore_that_moved_elements_follows_none() {
+    fn a_restore_that_moved_elements_follows_each_or_none() {
         let card = |n: &u32| format!("<section><h2>Card {n}</h2><p>10 USD</p></section>");
         let page = |list: &[u32]| {
             let all: String = list.iter().map(card).collect();
@@ -1376,6 +1367,10 @@ mod tests {
         };
         let body = "html > body:nth-of-type(1)";
         let price = format!("{body} > section:nth-of-type(2) > p:nth-of-type(1)");
+        let names = |followed: &[FollowedPlace]| -> Vec<String> {
+            let named = followed.iter().filter_map(|f| f.named.clone());
+            named.map(|n| n.selector).collect()
+        };
         let was = page(&[1, 2, 3, 4]);
         let held = [HeldPlace {
             selector: price.clone(),
@@ -1391,18 +1386,22 @@ mod tests {
             &[2, 1, 3, 4],
         ] {
             let now = page(list);
-            // As the panel's HTML field writes it: said, it is no proof.
+            // As the panel's HTML field writes it.
             let html = now.replace("<html>", "").replace("</html>", "");
             let edits = [SourceEdit {
                 expect_place: Some(read_place(&was, body)),
                 ..whole(body, Some(&html))
             }];
             assert_eq!(apply_edits(&was, &edits).as_ref(), Ok(&now));
-            for edits in [&[][..], &edits] {
-                assert_eq!(follow_restore(&was, &now, edits, &held), [], "{list:?}");
-            }
+            assert_eq!(follow_restore(&was, &now, &[], &held), [], "{list:?}");
+            let at = list.iter().position(|n| *n == 2).map(|i| i + 1);
+            let want = at.map(|n| format!("{body} > section:nth-of-type({n}) > p:nth-of-type(1)"));
+            assert_eq!(
+                names(&follow_restore(&was, &now, &edits, &held)),
+                Vec::from_iter(want)
+            );
         }
-        // Nor a new HTML of another element, undone or redone.
+        // New HTML of another element, undone or redone.
         let first = format!("{body} > section:nth-of-type(1)");
         let edits = [whole(&first, Some("<section><h2>New</h2></section>"))];
         let now = apply_edits(&was, &edits).unwrap();
@@ -1411,7 +1410,8 @@ mod tests {
                 selector: price.clone(),
                 place: read_place(from, &price),
             }];
-            assert_eq!(follow_restore(from, to, &edits, &held), []);
+            let followed = follow_restore(from, to, &edits, &held);
+            assert_eq!(names(&followed), [price.as_str()]);
         }
     }
 
@@ -1562,7 +1562,7 @@ mod tests {
             };
             let source = |page: &Node| format!("<html>{}</html>", page.html());
             let path = dice.pick(&page).unwrap();
-            let selector = page.selector(&path);
+            let mut selector = page.selector(&path);
             let mark = page.at(&path).mark;
             let start = source(&page);
             let el = read_element(&start, &selector, None, None, false).unwrap();
@@ -1614,6 +1614,9 @@ mod tests {
                 };
                 if let [f] = &followed[..] {
                     place = f.now;
+                    if let Some(named) = &f.named {
+                        selector.clone_from(&named.selector);
+                    }
                 }
             }
             let text = el.text_only && el.tag != "img";

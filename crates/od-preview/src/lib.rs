@@ -11,6 +11,7 @@ pub mod lint;
 pub mod react_component;
 pub mod scope;
 pub mod slide_order;
+mod source_follow;
 pub mod source_marks;
 pub mod source_patch;
 pub mod still;
