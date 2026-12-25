@@ -3589,5 +3589,10 @@ try {
   await new Promise((r) => (daemon.exitCode !== null ? r() : daemon.once('exit', r)));
   rmSync(data, { recursive: true, force: true });
 }
+// The run again on CI (run.sh) takes these cases alone: all of them take longer
+// than the job has left.
+if (failed.length && process.env.OD_E2E_AGAIN) {
+  writeFileSync(process.env.OD_E2E_AGAIN, `OD_EDIT_ONLY=${[...new Set(failed.map((f) => f.split(/[ :]/)[1]))].join(',')}`);
+}
 assert.deepEqual(failed, [], failed.join('\n\n'));
 log('PASS');

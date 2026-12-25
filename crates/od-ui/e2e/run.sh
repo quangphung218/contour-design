@@ -10,7 +10,9 @@
 #   OD_E2E_RETRIES=1     run each scenario that failed once more, on its own
 #                        (CI sets it). One that passes then is flaky: listed
 #                        in test-results/logs/flaky.txt, and the run passes.
-#                        0 (the default) or 1; never more.
+#                        0 (the default) or 1; never more. A scenario that
+#                        wrote NAME=cases into the file $OD_E2E_AGAIN gets
+#                        that variable then, and runs those cases alone.
 #   OD_E2E_SHARD=K/N     run only every Nth scenario of the list, starting
 #                        with the Kth (CI runs 1/2 and 2/2 side by side).
 # A scenario that dies before it stops its daemon (an uncaught error, run.sh
@@ -164,18 +166,21 @@ used_ports=" "
 failed=() failed_specs=() flaky=()
 started_all=$(date +%s)
 
+# start VAR SCRIPT [NAME=cases]: the last one only for a run again.
 start() {
-  local var="$1" script="$2" port
+  local var="$1" script="$2" port vars=()
+  [ -z "${3:-}" ] || vars=("$3")
   local name
   name="$(basename "$script" .mjs)"
+  vars+=("OD_E2E_AGAIN=$logs/$name.again")
   if [ "$var" = - ] || [ -n "$fixed_port" ]; then
-    node "$script" >"$logs/$name.log" 2>&1 &
+    env "${vars[@]}" node "$script" >"$logs/$name.log" 2>&1 &
   else
     # Two scenarios starting together must not draw the same port.
     port="$(free_port)"
     while [[ "$used_ports" == *" $port "* ]]; do port="$(free_port)"; done
     used_ports="$used_ports$port "
-    env "$var=$port" node "$script" >"$logs/$name.log" 2>&1 &
+    env "${vars[@]}" "$var=$port" node "$script" >"$logs/$name.log" 2>&1 &
   fi
   pids+=($!) names+=("$name") starts+=("$(date +%s)") running+=("$var $script")
 }
@@ -218,8 +223,9 @@ if [ "$retries" = 1 ] && [ "${#failed[@]}" -gt 0 ]; then
     script="${spec#* }"
     name="$(basename "$script" .mjs)"
     mv "$logs/$name.log" "$logs/$name.try1.log"
-    echo "--- ${name}: failed; running it again on its own (OD_E2E_RETRIES=1)"
-    start "${spec%% *}" "$script"
+    cases="$(cat "$logs/$name.again" 2>/dev/null || true)"
+    echo "--- ${name}: failed; running it again on its own (OD_E2E_RETRIES=1)${cases:+, $cases}"
+    start "${spec%% *}" "$script" "$cases"
     reap
     if [[ " ${failed[*]-} " != *" $name "* ]]; then
       flaky+=("$name")
