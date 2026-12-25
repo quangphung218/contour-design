@@ -1075,8 +1075,11 @@ html,body{height:100%;margin:0}body{font:18px system-ui;background:#0b0f19;color
     await s.show(SLIDES, 'deck.html');
     await s.frame.locator('#title').click();
     await s.picked('h1');
-    const slide = () => s.frame.locator('.slide.active').getAttribute('id');
-    const at = await slide();
+    await s.frame.locator('body').evaluate(() => {
+      window.__turned = 0;
+      new MutationObserver(() => { window.__turned += 1; }).observe(document.querySelector('.slide'), { attributes: true, attributeFilter: ['class'] });
+    });
+    const turned = () => s.frame.locator('body').evaluate(() => window.__turned);
     await s.swatch('color', '#268bd2').focus();
     for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'Space', 'Home', 'End']) await s.page.keyboard.press(key);
     await s.ruler('font-size').focus();
@@ -1084,8 +1087,29 @@ html,body{height:100%;margin:0}body{font:18px system-ui;background:#0b0f19;color
     await s.id('manual-style-font-family').focus();
     for (const key of ['ArrowRight', 'ArrowDown']) await s.page.keyboard.press(key);
     await sleep(300);
-    assert.equal(await slide(), at, 'a key of the strip turned the slide');
+    assert.equal(await turned(), 0, 'a key of the strip turned the slide');
+    // The app takes a key for the slides: one that no control has a use for.
+    await s.page.evaluate(() => window.addEventListener('keydown', (e) => { window.__taken = e.defaultPrevented; }));
+    const taken = async (l) => { await l.focus(); await s.page.keyboard.press('PageDown'); return s.page.evaluate(() => window.__taken); };
+    for (const l of [s.swatch('color', '#268bd2'), s.ruler('font-size'), s.id('manual-style-font-family')]) assert.equal(await taken(l), false, 'a key of the strip went to the slides');
+    assert.equal(await taken(s.id('show-files')), true, 'a key outside the strip');
+    // Elsewhere they do, so the count above counts.
+    await until(async () => (await turned()) > 0, 'a slide turned');
+    await s.page.keyboard.press('PageUp');
     await s.picked('h1');
+    // The colour shown goes from the row, which got narrower: its preview too.
+    const many = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:16px system-ui;background:#fff}#title{color:${FORTY[30]}}</style></head><body>
+<h1 id="title">Forty</h1>${FORTY.map((c) => `<p style="color:${c}">Words</p>`).join('')}</body></html>`;
+    await s.open('index.html');
+    await s.show(many);
+    await s.pick('#title', 'h1');
+    await s.swatch('color', FORTY[30]).focus();
+    const [had, wide] = [await s.css('#title', 'color'), (await s.colors('color')).length];
+    await s.page.keyboard.press('End');
+    await until(async () => (await s.css('#title', 'color')) !== had, 'the last one of the row');
+    await s.page.setViewportSize({ width: 900, height: 600 });
+    await until(async () => (await s.colors('color')).length < wide, 'a shorter row');
+    await until(async () => (await s.css('#title', 'color')) === had, 'none as its swatch went');
   },
 
   /** Whatever comes while a preview shows, it is in no Save, no Undo and not
