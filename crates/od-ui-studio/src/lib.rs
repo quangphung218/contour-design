@@ -9,8 +9,8 @@ use od_ui_core::{
     lib_ui, menu_scrim, native_shell, sse, store_flag, stored_flag, tasks, visible,
 };
 use od_ui_model::{
-    chat, comment_board, events, file_tree, fuzzy, guide, handoff, highlight, i18n, jury_replay,
-    manual_model, markdown, media_row, mention, models, preview_bridge, question_form,
+    chat, comment_board, element_name, events, file_tree, fuzzy, guide, handoff, highlight, i18n,
+    jury_replay, manual_model, markdown, media_row, mention, models, preview_bridge, question_form,
     scroll_follow, settings, sketch_model, speaker_notes, toolbox, workspace,
 };
 

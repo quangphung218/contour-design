@@ -11,6 +11,7 @@ use super::icons::{Glyph, icon};
 use super::native_shell;
 use super::studio::{StudioCtx, is_html_path};
 use super::tasks::{Tasks, live};
+use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
 use crate::manual_model as mm;
 use crate::preview_bridge::{
@@ -20,9 +21,8 @@ use crate::sketch_model::{History, Pen, Stroke};
 use leptos::prelude::*;
 use od_contracts::{
     ContentEncoding, DeliverableResponse, DeliverableValidation, ElementPlace, ErrorCode, FileKind,
-    FileResponse, FollowedPlace, HeldPlace, LintFinding, LintResponse, LintSeverity, SourceEdit,
-    SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
-    WriteFileRequest,
+    FileResponse, LintFinding, LintResponse, LintSeverity, SourceEdit, SourceEditRequest,
+    SourceEditResponse, SourceElementRequest, SourceElementResponse, WriteFileRequest,
 };
 use od_ui_model::turns::{Turn, Turns};
 use std::cell::{Cell, RefCell};
@@ -216,9 +216,8 @@ struct Typing {
 pub struct Around {
     before: Vec<pb::Print>,
     after: Vec<pb::Print>,
-    /// Which one of those that read the same an edited element was, by its
-    /// selector.
-    alike: Vec<(String, pb::Alike)>,
+    /// Which one of those that read the same an edited element was.
+    alike: Vec<(ElementName, pb::Alike)>,
 }
 
 impl Around {
@@ -226,16 +225,12 @@ impl Around {
         Self {
             before: e.prints_before.clone(),
             after: e.prints.clone(),
-            alike: e
-                .alike
-                .iter()
-                .map(|a| (e.selector.clone(), a.clone()))
-                .collect(),
+            alike: e.alike.iter().map(|a| (e.el.clone(), a.clone())).collect(),
         }
     }
 
-    fn which(&self, selector: &str) -> Option<&pb::Alike> {
-        let one = self.alike.iter().find(|(of, _)| of == selector);
+    fn which(&self, el: &ElementName) -> Option<&pb::Alike> {
+        let one = self.alike.iter().find(|(of, _)| of == el);
         one.map(|(_, alike)| alike)
     }
 }
@@ -244,10 +239,24 @@ impl Around {
 /// the frame and the source take them only on an element that reads so.
 fn reprint(overrides: &mut [Override], prints: &[pb::Print]) {
     for p in prints {
-        for o in overrides.iter_mut().filter(|o| o.selector == p.selector) {
+        for o in overrides.iter_mut().filter(|o| o.el == p.el) {
             o.text.clone_from(&p.text);
         }
     }
+}
+
+/// The style `one` is tried: in place of the one tried before for its
+/// property. A script may have drawn its element again since the others were
+/// tried on it: they go by its selector of now, too.
+fn try_style(overrides: &mut Vec<Override>, mut one: Override) {
+    // Those tried before were checked at each load.
+    let before = overrides.iter().find(|o| o.el == one.el);
+    one.place = before.and_then(|o| o.place).or(one.place);
+    overrides.retain(|o| !(o.el == one.el && o.prop == one.prop));
+    for o in overrides.iter_mut().filter(|o| o.el == one.el) {
+        o.el = one.el.clone();
+    }
+    overrides.push(one);
 }
 
 /// Takes out the overrides that `sent` wrote; one set to another value
@@ -256,7 +265,7 @@ pub(super) fn drop_sent(overrides: &mut Vec<Override>, sent: &[Override]) {
     overrides.retain(|o| {
         !sent
             .iter()
-            .any(|s| s.selector == o.selector && s.prop == o.prop && s.value == o.value)
+            .any(|s| s.el == o.el && s.prop == o.prop && s.value == o.value)
     });
 }
 
@@ -266,7 +275,7 @@ pub(super) fn drop_sent(overrides: &mut Vec<Override>, sent: &[Override]) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailedText {
     pub file: String,
-    pub selector: String,
+    pub el: ElementName,
     /// The element's text in the source.
     pub before: String,
     pub text: String,
@@ -291,18 +300,18 @@ struct Refused {
 
 impl FailedText {
     /// The edit that writes `text` over the source's text.
-    fn edit(&self) -> SourceEdit {
-        SourceEdit {
-            selector: self.selector.clone(),
+    fn edit(&self) -> ElementEdit {
+        let edit = SourceEdit {
             text: Some(self.text.clone()),
             expect_text: Some(self.before.clone()),
             expect_place: self.place,
             ..SourceEdit::default()
-        }
+        };
+        ElementEdit::new(self.el.clone(), edit)
     }
 }
 
-/// The text the source holds for `selector` in `file`: after a failed
+/// The text the source holds for the element of `e` in `file`: after a failed
 /// write the frame's own "before" is the unsaved text (QA-087). A frame
 /// that shows other text was reloaded since (an agent rewrote the file):
 /// its "before" is the source's again. With it, the place of an element
@@ -314,11 +323,11 @@ fn source_text(
 ) -> (String, Option<ElementPlace>) {
     failed
         .iter()
-        .find(|f| f.file == file && f.selector == e.selector && f.text == e.before)
+        .find(|f| f.file == file && f.el == e.el && f.text == e.before)
         .map_or_else(|| (e.before.clone(), None), |f| (f.before.clone(), f.place))
 }
 
-/// The text the source holds for `selector`, which reads `shown` in the
+/// The text the source holds for `el`, which reads `shown` in the
 /// frame: what the user typed there is not in the source while it is typed,
 /// and after a write that failed. `shown` is the start of the text, its
 /// white space made one.
@@ -326,10 +335,10 @@ fn source_print(
     failed: &[FailedText],
     typing: Option<&pb::TextEdit>,
     file: &str,
-    selector: &str,
+    el: &ElementName,
     shown: &str,
 ) -> String {
-    let typed = typing.filter(|e| e.doc.as_deref() == Some(file) && e.selector == selector);
+    let typed = typing.filter(|e| e.doc.as_deref() == Some(file) && e.el == *el);
     if let Some(e) = typed {
         return source_text(failed, file, e).0;
     }
@@ -339,7 +348,7 @@ fn source_print(
     };
     failed
         .iter()
-        .find(|f| f.file == file && f.selector == selector && reads(&f.text))
+        .find(|f| f.file == file && f.el == *el && reads(&f.text))
         .map_or_else(|| shown.to_owned(), |f| f.before.clone())
 }
 
@@ -349,14 +358,14 @@ const LONG_PRINT: usize = 79;
 
 /// The text writes before these `edits` are done: those typed over a text
 /// that was then not written expect what the source has.
-fn expect_source(failed: &[FailedText], file: &str, edits: &mut [SourceEdit]) {
-    for e in edits.iter_mut().filter(|e| e.text.is_some()) {
-        let typed_over = failed.iter().find(|f| {
-            f.file == file && f.selector == e.selector && Some(&f.text) == e.expect_text.as_ref()
-        });
+fn expect_source(failed: &[FailedText], file: &str, edits: &mut [ElementEdit]) {
+    for ElementEdit { el, edit } in edits.iter_mut().filter(|e| e.edit.text.is_some()) {
+        let typed_over = failed
+            .iter()
+            .find(|f| f.file == file && f.el == *el && Some(&f.text) == edit.expect_text.as_ref());
         if let Some(f) = typed_over {
-            e.expect_text = Some(f.before.clone());
-            e.expect_place = e.expect_place.or(f.place);
+            edit.expect_text = Some(f.before.clone());
+            edit.expect_place = edit.expect_place.or(f.place);
         }
     }
 }
@@ -401,26 +410,26 @@ fn refused_unsent() -> api::HttpError {
 /// may name another element by the time the text is written.
 struct Mark {
     file: String,
-    selector: String,
+    el: ElementName,
     place: MarkedPlace,
 }
 
 /// How many marks are kept: a text typed is written soon after.
 const MARKS: usize = 16;
 
-/// Asks for the element `selector` of `file` in the source `page`. A read
+/// Asks for the element `el` of `file` in the source `page`. A read
 /// always says what the page shows, its `tag` and `text`: without them the
 /// daemon cannot tell an element that a script made again (#704).
 fn place_request(
     page: &str,
     file: &str,
-    selector: &str,
+    el: &ElementName,
     tag: &str,
     text: &str,
 ) -> SourceElementRequest {
     SourceElementRequest {
         file: file.to_owned(),
-        selector: selector.to_owned(),
+        selector: el.to_send(),
         expect_tag: (!tag.is_empty()).then(|| tag.to_owned()),
         expect_text: Some(text.to_owned()),
         page: Some(page.to_owned()),
@@ -432,7 +441,7 @@ fn place_request(
 /// `text`, is in that source, if it is still `page` (the one the frame
 /// shows).
 async fn read_place(base: &str, page: &str, file: &str, edit: &pb::TextEdit, text: &str) -> Found {
-    let req = place_request(page, file, &edit.selector, &edit.tag, text);
+    let req = place_request(page, file, &edit.el, &edit.tag, text);
     let path = format!("{base}/source-element");
     match api::post::<_, SourceElementResponse>(&path, &req).await {
         // A script changes its text: there is none to write over.
@@ -448,30 +457,30 @@ async fn read_place(base: &str, page: &str, file: &str, edit: &pb::TextEdit, tex
 #[derive(Debug, Default)]
 struct Placed {
     /// Where the elements still there are now.
-    at: BTreeMap<String, ElementPlace>,
+    at: BTreeMap<ElementName, ElementPlace>,
     /// Another element is at the path: its styles go.
-    gone: Vec<String>,
+    gone: Vec<ElementName>,
     /// The page is older than the file: not shown until the next load.
-    wait: Vec<String>,
+    wait: Vec<ElementName>,
 }
 
 /// Compares where the elements of `overrides` are now with where they were
 /// when the styles were tried.
 async fn place_overrides(base: &str, page: &str, file: &str, overrides: &[Override]) -> Placed {
     let mut out = Placed::default();
-    let mut seen: Vec<&str> = Vec::new();
-    for o in overrides.iter().filter(|o| !anchored(&o.selector)) {
-        if seen.contains(&o.selector.as_str()) {
+    let mut seen: Vec<&ElementName> = Vec::new();
+    for o in overrides.iter().filter(|o| !o.el.anchored()) {
+        if seen.contains(&&o.el) {
             continue;
         }
-        seen.push(&o.selector);
-        let req = place_request(page, file, &o.selector, &o.tag, &o.text);
+        seen.push(&o.el);
+        let req = place_request(page, file, &o.el, &o.tag, &o.text);
         let path = format!("{base}/source-element");
         match api::post::<_, SourceElementResponse>(&path, &req).await {
             Ok(el) => out.land(o, el.place),
             // Also one that a script made again, once the source has another
             // like it (#704).
-            Err(e) if super::manual_edit::not_in_source(&e) => out.gone.push(o.selector.clone()),
+            Err(e) if super::manual_edit::not_in_source(&e) => out.gone.push(o.el.clone()),
             // The file is newer than the page and reads otherwise there.
             Err(_) => out.land(o, None),
         }
@@ -487,10 +496,10 @@ impl Placed {
         let same = own && ElementPlace::same_element(o.place.as_ref(), now.as_ref());
         match now {
             Some(now) if same => {
-                self.at.insert(o.selector.clone(), now);
+                self.at.insert(o.el.clone(), now);
             }
-            Some(_) => self.gone.push(o.selector.clone()),
-            None if !same => self.wait.push(o.selector.clone()),
+            Some(_) => self.gone.push(o.el.clone()),
+            None if !same => self.wait.push(o.el.clone()),
             None => {}
         }
     }
@@ -499,9 +508,9 @@ impl Placed {
     /// the others their place now. How many went.
     fn settle(&self, overrides: &mut Vec<Override>) -> usize {
         let before = overrides.len();
-        overrides.retain(|o| !self.gone.contains(&o.selector));
+        overrides.retain(|o| !self.gone.contains(&o.el));
         for o in overrides.iter_mut() {
-            if let Some(place) = self.at.get(&o.selector) {
+            if let Some(place) = self.at.get(&o.el) {
                 o.place = Some(o.place.map_or(*place, |was| was.then(*place)));
             }
         }
@@ -514,16 +523,16 @@ impl Placed {
 fn keep_failed(
     failed: &mut Vec<FailedText>,
     file: &str,
-    edits: &[SourceEdit],
+    edits: &[ElementEdit],
     around: &Around,
     refused: &Refused,
 ) {
-    for e in edits {
+    for ElementEdit { el, edit: e } in edits {
         let Some(text) = &e.text else { continue };
-        failed.retain(|f| !(f.file == file && f.selector == e.selector));
+        failed.retain(|f| !(f.file == file && f.el == *el));
         failed.push(FailedText {
             file: file.to_owned(),
-            selector: e.selector.clone(),
+            el: el.clone(),
             before: e.expect_text.clone().unwrap_or_default(),
             text: text.clone(),
             place: e.expect_place,
@@ -537,7 +546,7 @@ fn keep_failed(
 /// The failed edits of `file` that Try again writes, in one request: not
 /// those the source has no element for, which would be refused again, and
 /// the others with them.
-fn retried(failed: &[FailedText], file: &str) -> (Vec<SourceEdit>, Around) {
+fn retried(failed: &[FailedText], file: &str) -> (Vec<ElementEdit>, Around) {
     let mut around = Around::default();
     let edits = failed
         .iter()
@@ -553,8 +562,15 @@ fn retried(failed: &[FailedText], file: &str) -> (Vec<SourceEdit>, Around) {
 }
 
 /// Drops the failed edits of `file` that `edits` wrote.
-fn drop_written(failed: &mut Vec<FailedText>, file: &str, edits: &[SourceEdit]) {
-    failed.retain(|f| !(f.file == file && edits.iter().any(|e| e.selector == f.selector)));
+fn drop_written(failed: &mut Vec<FailedText>, file: &str, edits: &[ElementEdit]) {
+    failed.retain(|f| !(f.file == file && edits.iter().any(|e| e.el == f.el)));
+}
+
+/// Text edits written, or to write, to one file.
+#[derive(Clone, Debug)]
+struct TextWrite {
+    file: String,
+    edits: Vec<ElementEdit>,
 }
 
 /// What a write of the text edits `req` that answered `res` (the file and
@@ -564,7 +580,7 @@ fn drop_written(failed: &mut Vec<FailedText>, file: &str, edits: &[SourceEdit]) 
 fn after_text_save(
     tools: Tools,
     active: Option<&str>,
-    req: &SourceEditRequest,
+    req: &TextWrite,
     around: &Around,
     res: Result<(String, u32), Refused>,
 ) {
@@ -572,9 +588,9 @@ fn after_text_save(
     match res {
         Ok((path, version)) => {
             tools.change_overrides(&req.file, shown, |list| {
-                for e in &req.edits {
-                    if let Some(text) = &e.text {
-                        retext_overrides(list, &e.selector, text);
+                for ElementEdit { el, edit } in &req.edits {
+                    if let Some(text) = &edit.text {
+                        retext_overrides(list, el, text);
                     }
                 }
                 reprint(list, &around.after);
@@ -701,8 +717,10 @@ impl Tools {
     /// write left. Not when another write came between.
     /// Nor when elements went or were replaced: the frame shows them until
     /// it loads again, and its paths name others in the file.
-    pub(super) fn page_written(self, r: &SourceEditResponse, edits: &[SourceEdit]) {
-        let same_paths = edits.iter().all(|e| !e.remove && e.outer_html.is_none());
+    pub(super) fn page_written(self, r: &SourceEditResponse, edits: &[ElementEdit]) {
+        let same_paths = edits
+            .iter()
+            .all(|e| !e.edit.remove && e.edit.outer_html.is_none());
         if same_paths && !r.tag.is_empty() && self.page.with_value(|page| *page == r.tag_before) {
             self.page.set_value(r.tag.clone());
         }
@@ -714,10 +732,15 @@ impl Tools {
         self.page.try_get_value().filter(|page| !page.is_empty())
     }
 
-    /// The source says where `selector` is: the styles tried on it before
+    /// The source says where `el` is: the styles tried on it before
     /// that was known go there.
-    pub(super) fn place_styles(self, selector: &str, place: Option<ElementPlace>, scripted: bool) {
-        let waits = |o: &Override| o.selector == selector && o.place.is_none();
+    pub(super) fn place_styles(
+        self,
+        el: &ElementName,
+        place: Option<ElementPlace>,
+        scripted: bool,
+    ) {
+        let waits = |o: &Override| o.el == *el && o.place.is_none();
         if place.is_some() && self.overrides.with_untracked(|l| l.iter().any(waits)) {
             self.overrides.update(|l| {
                 l.iter_mut().filter(|o| waits(o)).for_each(|o| {
@@ -728,12 +751,12 @@ impl Tools {
         }
     }
 
-    /// Where `selector` of `file` was when a text began to be typed in it.
-    fn marked(self, file: &str, selector: &str) -> Option<MarkedPlace> {
+    /// Where `el` of `file` was when a text began to be typed in it.
+    fn marked(self, file: &str, el: &ElementName) -> Option<MarkedPlace> {
         self.marks.with_value(|marks| {
             marks
                 .iter()
-                .find(|m| m.file == file && m.selector == selector)
+                .find(|m| m.file == file && m.el == *el)
                 .map(|m| Rc::clone(&m.place))
         })
     }
@@ -759,13 +782,13 @@ impl Tools {
         }
     }
 
-    /// The text the source has for `selector` of `file`, which the frame
+    /// The text the source has for `el` of `file`, which the frame
     /// shows as `shown` ([`source_print`]). `None`: the Studio is gone.
-    pub(super) fn source_print(self, file: &str, selector: &str, shown: &str) -> Option<String> {
+    pub(super) fn source_print(self, file: &str, el: &ElementName, shown: &str) -> Option<String> {
         self.failed_text.try_with_untracked(|failed| {
             self.typing.try_with_untracked(|typing| {
                 let typing = typing.as_ref().map(|t| &t.edit);
-                source_print(failed, typing, file, selector, shown)
+                source_print(failed, typing, file, el, shown)
             })
         })?
     }
@@ -944,46 +967,39 @@ pub fn color_swatch<F: Fn(String) + 'static>(
 /// Longest element text the bridge sends as a print (`plainText`).
 const PRINT_CHARS: usize = 160;
 
-/// Whether `selector` names its element by its own `data-od-id`, which a
-/// script that rewrites the text does not move.
-fn anchored(selector: &str) -> bool {
-    selector
-        .rsplit(" > ")
-        .next()
-        .is_some_and(|last| last.starts_with("[data-od-id="))
-}
-
 /// Groups overrides into one style edit per element, which the source
 /// takes only if its element has the tag and text the preview showed (the
 /// tag alone for an element anchored by its `data-od-id`, the tag and its own
 /// source for one whose text a script changes).
-pub fn style_edits(overrides: &[Override]) -> Vec<SourceEdit> {
-    let mut by_selector: BTreeMap<&str, (&Override, BTreeMap<String, Option<String>>)> =
+pub fn style_edits(overrides: &[Override]) -> Vec<ElementEdit> {
+    let mut by_element: BTreeMap<&ElementName, (&Override, BTreeMap<String, Option<String>>)> =
         BTreeMap::new();
     for o in overrides {
-        by_selector
-            .entry(&o.selector)
+        by_element
+            .entry(&o.el)
             .or_insert_with(|| (o, BTreeMap::new()))
             .1
             .insert(o.prop.clone(), Some(o.value.clone()));
     }
-    by_selector
+    by_element
         .into_iter()
-        .map(|(selector, (first, style))| SourceEdit {
-            selector: selector.to_owned(),
-            style,
-            expect_tag: (!first.tag.is_empty()).then(|| first.tag.clone()),
-            expect_text: (!first.tag.is_empty() && !anchored(selector) && !first.scripted)
-                .then(|| first.text.clone()),
-            expect_place: first.place,
-            ..SourceEdit::default()
+        .map(|(el, (first, style))| {
+            let edit = SourceEdit {
+                style,
+                expect_tag: (!first.tag.is_empty()).then(|| first.tag.clone()),
+                expect_text: (!first.tag.is_empty() && !el.anchored() && !first.scripted)
+                    .then(|| first.text.clone()),
+                expect_place: first.place,
+                ..SourceEdit::default()
+            };
+            ElementEdit::new(el.clone(), edit)
         })
         .collect()
 }
 
 /// After a text edit was saved: the overrides of that element now expect
 /// its new text (as the bridge prints it), or the next style save fails.
-fn retext_overrides(overrides: &mut [Override], selector: &str, text: &str) {
+fn retext_overrides(overrides: &mut [Override], el: &ElementName, text: &str) {
     let print: String = text
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -991,23 +1007,23 @@ fn retext_overrides(overrides: &mut [Override], selector: &str, text: &str) {
         .chars()
         .take(PRINT_CHARS)
         .collect();
-    for o in overrides.iter_mut().filter(|o| o.selector == selector) {
+    for o in overrides.iter_mut().filter(|o| o.el == *el) {
         o.text.clone_from(&print);
     }
 }
 
-/// The text of `selector` goes from `was` to `text` by an Undo or a Redo:
+/// The text of `el` goes from `was` to `text` by an Undo or a Redo:
 /// the styles tried on it, and on what holds it, go with the text it then
 /// has. A text cut short by the bridge is left to the bridge to say.
-pub(super) fn stepped_overrides(overrides: &mut [Override], selector: &str, was: &str, text: &str) {
-    retext_overrides(overrides, selector, text);
+pub(super) fn stepped_overrides(
+    overrides: &mut [Override],
+    el: &ElementName,
+    was: &str,
+    text: &str,
+) {
+    retext_overrides(overrides, el, text);
     let (was, text) = (mm::one_line(was), mm::one_line(text));
-    let holds = |outer: &str| {
-        selector
-            .strip_prefix(outer)
-            .is_some_and(|rest| rest.starts_with(" > "))
-    };
-    for o in overrides.iter_mut().filter(|o| holds(&o.selector)) {
+    for o in overrides.iter_mut().filter(|o| o.el.holds(el)) {
         if !was.is_empty()
             && o.text.chars().count() < PRINT_CHARS
             && o.text.matches(&was).count() == 1
@@ -1021,11 +1037,7 @@ pub(super) fn stepped_overrides(overrides: &mut [Override], selector: &str, was:
 /// how many went.
 fn drop_skipped(overrides: &mut Vec<Override>, skipped: &[pb::Skipped]) -> usize {
     let before = overrides.len();
-    overrides.retain(|o| {
-        !skipped
-            .iter()
-            .any(|s| s.selector == o.selector && s.prop == o.prop)
-    });
+    overrides.retain(|o| !skipped.iter().any(|s| s.el == o.el && s.prop == o.prop));
     before - overrides.len()
 }
 
@@ -1035,18 +1047,20 @@ fn keyed(msg_key: Option<&str>, key: Option<&str>) -> bool {
     key.is_some() && msg_key == key
 }
 
-/// The same element, read the same way: only the frame's key may differ
+/// The same element, by the same selector, read the same way: only the frame's key may differ
 /// (each load has its own). A reload re-inspects the picked element; taking
 /// an unchanged answer as new rebuilt the Style tab's inputs and lost what
 /// was being typed (the preview e2e's `manual-apply-style` flake).
 fn same_inspected(a: &Inspected, b: &Inspected) -> bool {
-    Inspected {
-        key: None,
-        ..a.clone()
-    } == Inspected {
-        key: None,
-        ..b.clone()
-    }
+    // Drawn again by a script, it takes styles by its new selector.
+    !a.el.renamed(&b.el)
+        && Inspected {
+            key: None,
+            ..a.clone()
+        } == Inspected {
+            key: None,
+            ..b.clone()
+        }
 }
 
 /// A text edit the host should write: from the bridge (keyed), only from a
@@ -1132,12 +1146,12 @@ fn late_texts(
 }
 
 /// The texts `edits` change, for Undo.
-pub(super) fn text_steps(edits: &[SourceEdit]) -> Vec<mm::TextStep> {
+pub(super) fn text_steps(edits: &[ElementEdit]) -> Vec<mm::TextStep> {
     edits
         .iter()
-        .filter_map(|e| {
+        .filter_map(|ElementEdit { el, edit: e }| {
             Some(mm::TextStep {
-                selector: e.selector.clone(),
+                el: el.clone(),
                 before: e.expect_text.clone()?,
                 after: e.text.clone()?,
             })
@@ -1146,21 +1160,20 @@ pub(super) fn text_steps(edits: &[SourceEdit]) -> Vec<mm::TextStep> {
 }
 
 /// A text edit sent to the source: what was around it, and the answer.
-type TextWritten = (
-    SourceEditRequest,
-    Around,
-    Result<SourceEditResponse, api::HttpError>,
-);
+type TextWritten = (TextWrite, Around, Answer);
+
+/// The daemon's answer to a write, and where it left the elements held.
+type Answer = Result<(SourceEditResponse, Vec<Moved>), api::HttpError>;
 
 /// A write of the text `e` typed, whose element has `before` in the source.
-fn text_edit(e: &pb::TextEdit, before: String, place: Option<ElementPlace>) -> SourceEdit {
-    SourceEdit {
-        selector: e.selector.clone(),
+fn text_edit(e: &pb::TextEdit, before: String, place: Option<ElementPlace>) -> ElementEdit {
+    let edit = SourceEdit {
         text: Some(e.text.clone()),
         expect_text: Some(before),
         expect_place: place,
         ..SourceEdit::default()
-    }
+    };
+    ElementEdit::new(e.el.clone(), edit)
 }
 
 /// Writes the text edits typed into a load before its `key` came, and
@@ -1172,7 +1185,7 @@ async fn write_early_text(
     claimed: &EditKeyResponse,
     label: &str,
     early: &EarlyEdits,
-    mark: Option<(String, MarkedPlace)>,
+    mark: Option<(ElementName, MarkedPlace)>,
     ctx: StudioCtx,
 ) -> Vec<TextWritten> {
     let failed = ctx.tools.failed_text;
@@ -1197,7 +1210,7 @@ async fn write_early_text(
             // in the source that page shows, or not known.
             let marked = mark
                 .as_ref()
-                .filter(|(selector, _)| *selector == e.selector)
+                .filter(|(el, _)| *el == e.el)
                 .map(|(_, place)| place.get())
                 .filter(|found| *found != Found::Unknown);
             let found = match (place, marked) {
@@ -1205,10 +1218,15 @@ async fn write_early_text(
                 (None, Some(found)) => found,
                 (None, None) => read_place(base, &page, &file, &e, &before).await,
             };
-            let req = SourceEditRequest {
-                held: ctx.held_places(&file),
+            let write = TextWrite {
                 file,
                 edits: vec![text_edit(&e, before, found.place())],
+            };
+            let held = ctx.held_places(&write.file);
+            let req = SourceEditRequest {
+                held: held.to_send(),
+                file: write.file.clone(),
+                edits: ElementEdit::to_send(&write.edits),
                 label: Some(label.to_owned()),
                 claim: Vec::new(),
                 page: Some(page.clone()),
@@ -1216,16 +1234,20 @@ async fn write_early_text(
             let res = if found == Found::NotInSource {
                 Err(refused_unsent())
             } else {
-                api::post::<_, SourceEditResponse>(&path, &req).await
+                let res = api::post::<_, SourceEditResponse>(&path, &req).await;
+                res.map(|r| {
+                    let moved = held.moved(&r.followed);
+                    (r, moved)
+                })
             };
-            if let Ok(r) = &res {
+            if let Ok((r, moved)) = &res {
                 if r.tag_before == page {
                     page.clone_from(&r.tag);
                 }
                 // The next one is sent before these are told (`text_saved`).
-                ctx.follow_places(&req.file, &r.followed);
+                ctx.follow_places(&write.file, moved);
             }
-            out.push((req, Around::of(&e), res));
+            out.push((write, Around::of(&e), res));
         }
     }
 }
@@ -1424,7 +1446,7 @@ impl StudioCtx {
                 );
             }
             if let Some(i) = tools.inspected.get_untracked() {
-                bridge::post_main(&pb::inspect(&i.selector));
+                bridge::post_main(&pb::inspect(&i.el));
             }
             manual();
             self.check_a11y();
@@ -1478,7 +1500,7 @@ impl StudioCtx {
             rest.retain(|e| key.is_some() && keyed(e.key.as_deref(), key));
             let mut page = claimed.as_ref().map(|c| c.page.clone()).unwrap_or_default();
             for (_, _, res) in &saved {
-                if let Ok(r) = res
+                if let Ok((r, _)) = res
                     && r.tag_before == page
                 {
                     page.clone_from(&r.tag);
@@ -1548,7 +1570,7 @@ impl StudioCtx {
                 drop(turn);
                 self.release_reload();
                 if let Some(i) = tools.inspected.get_untracked() {
-                    bridge::post_main(&pb::inspect(&i.selector));
+                    bridge::post_main(&pb::inspect(&i.el));
                 }
                 manual();
                 // Its answer counts only with the key.
@@ -1571,7 +1593,7 @@ impl StudioCtx {
                 .set(Some(tf(T::OverridesDropped, &[&dropped.to_string()])));
         }
         let mut list = tools.overrides.get_untracked();
-        list.retain(|o| !placed.wait.contains(&o.selector));
+        list.retain(|o| !placed.wait.contains(&o.el));
         if !list.is_empty() {
             bridge::post_main(&pb::inspect_replay(&list));
         }
@@ -1580,41 +1602,33 @@ impl StudioCtx {
     /// The elements of `file` that changes not written are kept for, with
     /// their places: a write says where it leaves them. None once the
     /// Studio is gone.
-    pub(super) fn held_places(self, file: &str) -> Vec<HeldPlace> {
+    pub(super) fn held_places(self, file: &str) -> Held {
         let tools = self.tools;
         if tools.page.try_get_value().is_none() {
-            return Vec::new();
+            return Held::default();
         }
         let shown = self.active_untracked().as_deref() == Some(file);
         let mut held = tools.manual.held(file, shown);
         if shown {
             tools.overrides.with_untracked(|list| {
-                held.extend(list.iter().map(|o| (o.selector.clone(), o.place)));
+                held.extend(list.iter().map(|o| (o.el.clone(), o.place)));
             });
         }
         tools.failed_text.with_untracked(|list| {
             let here = list.iter().filter(|f| f.file == file);
-            held.extend(here.map(|f| (f.selector.clone(), f.place)));
+            held.extend(here.map(|f| (f.el.clone(), f.place)));
         });
         tools.marks.with_value(|marks| {
             let here = marks.iter().filter(|m| m.file == file);
-            held.extend(here.map(|m| (m.selector.clone(), m.place.get().place())));
+            held.extend(here.map(|m| (m.el.clone(), m.place.get().place())));
         });
-        let mut out: Vec<HeldPlace> = Vec::new();
-        for (selector, place) in held {
-            let Some(place) = place else { continue };
-            let one = HeldPlace { selector, place };
-            if !out.contains(&one) {
-                out.push(one);
-            }
-        }
-        out
+        Held::of(held)
     }
 
     /// A write of the app left the elements held in `file` where `moves`
     /// says. Two writes in a row, one before and one after an element, are
     /// then no reason to take it for another one.
-    pub(super) fn follow_places(self, file: &str, moves: &[FollowedPlace]) {
+    pub(super) fn follow_places(self, file: &str, moves: &[Moved]) {
         let tools = self.tools;
         if moves.is_empty() || tools.page.try_get_value().is_none() {
             return;
@@ -1624,7 +1638,7 @@ impl StudioCtx {
         if shown && tools.overrides.with_untracked(|l| !l.is_empty()) {
             tools.overrides.update(|list| {
                 for o in list {
-                    mm::follow_place(moves, &o.selector, &mut o.place);
+                    mm::follow_place(moves, &o.el, &mut o.place);
                 }
             });
         }
@@ -1634,7 +1648,7 @@ impl StudioCtx {
         {
             tools.failed_text.update(|list| {
                 for f in list.iter_mut().filter(|f| f.file == file) {
-                    mm::follow_place(moves, &f.selector, &mut f.place);
+                    mm::follow_place(moves, &f.el, &mut f.place);
                 }
             });
         }
@@ -1644,7 +1658,7 @@ impl StudioCtx {
                 if place.is_none() {
                     continue;
                 }
-                mm::follow_place(moves, &m.selector, &mut place);
+                mm::follow_place(moves, &m.el, &mut place);
                 m.place.set(place.map_or(Found::Unknown, Found::At));
             }
         });
@@ -1655,19 +1669,18 @@ impl StudioCtx {
     /// and the write of this text finds it.
     fn mark_typing(self, file: String, edit: pb::TextEdit) {
         let tools = self.tools;
-        let selector = edit.selector.clone();
         // The panel read it at the first click of the double one, if it had
         // the time; a write of the file since then changes nothing to that.
-        let known = tools.manual.place_of(&selector);
+        let known = tools.manual.place_of(&edit.el);
         let place: MarkedPlace = Rc::new(Cell::new(known.map_or(Found::Unknown, Found::At)));
         tools.marks.update_value(|marks| {
-            marks.retain(|m| !(m.file == file && m.selector == selector));
+            marks.retain(|m| !(m.file == file && m.el == edit.el));
             if marks.len() == MARKS {
                 marks.remove(0);
             }
             marks.push(Mark {
                 file: file.clone(),
-                selector: selector.clone(),
+                el: edit.el.clone(),
                 place: Rc::clone(&place),
             });
         });
@@ -1827,7 +1840,7 @@ impl StudioCtx {
             }
             let began = tools.typing.with_untracked(|t| {
                 t.as_ref()
-                    .is_none_or(|t| t.edit.selector != edit.selector || t.edit.doc != edit.doc)
+                    .is_none_or(|t| t.edit.el != edit.el || t.edit.doc != edit.doc)
             });
             tools.typing.set(Some(Typing {
                 edit: edit.clone(),
@@ -1971,8 +1984,8 @@ impl StudioCtx {
         }
         // Where it was when the typing began.
         let mark = known.as_ref().and_then(|e| {
-            let place = tools.marked(e.doc.as_deref()?, &e.selector)?;
-            Some((e.selector.clone(), place))
+            let place = tools.marked(e.doc.as_deref()?, &e.el)?;
+            Some((e.el.clone(), place))
         });
         let msgs = Rc::new(RefCell::new(Vec::new()));
         let heard = Rc::clone(&msgs);
@@ -2024,57 +2037,48 @@ impl StudioCtx {
         self.take_waiting_step();
     }
 
-    /// Reads `selector`'s style from the page.
-    pub fn inspect(self, selector: &str) {
+    /// Reads the style of `el` from the page.
+    pub fn inspect(self, el: &ElementName) {
         self.tools.extracted.set(None);
-        bridge::post_main(&pb::inspect(selector));
+        bridge::post_main(&pb::inspect(el));
     }
 
-    pub(super) fn set_override(self, selector: &str, prop: &str, value: &str) {
-        let Some(el) = self
+    pub(super) fn set_override(self, el: &ElementName, prop: &str, value: &str) {
+        let Some(shown) = self
             .tools
             .inspected
             .get_untracked()
-            .filter(|i| i.selector == selector && !i.missing)
+            .filter(|i| i.el == *el && !i.missing)
         else {
             return;
         };
-        bridge::post_main(&pb::inspect_set(selector, prop, value));
-        let known = self.tools.manual.place_of(selector);
-        let scripted = known.is_some() && self.tools.manual.scripted(selector);
-        self.tools.overrides.update(|list| {
-            // The styles tried on it before were checked at each load.
-            let place = list
-                .iter()
-                .find(|o| o.selector == selector)
-                .and_then(|o| o.place)
-                .or(known);
-            list.retain(|o| !(o.selector == selector && o.prop == prop));
-            list.push(Override {
-                selector: selector.to_owned(),
-                prop: prop.to_owned(),
-                value: value.to_owned(),
-                tag: el.tag,
-                text: el.text,
-                scripted,
-                place,
-            });
-        });
+        bridge::post_main(&pb::inspect_set(el, prop, value));
+        let known = self.tools.manual.place_of(el);
+        let one = Override {
+            el: el.clone(),
+            prop: prop.to_owned(),
+            value: value.to_owned(),
+            tag: shown.tag,
+            text: shown.text,
+            scripted: known.is_some() && self.tools.manual.scripted(el),
+            place: known,
+        };
+        self.tools.overrides.update(|list| try_style(list, one));
     }
 
-    pub(super) fn reset_override(self, selector: &str, prop: &str) {
-        bridge::post_main(&pb::inspect_reset(Some(selector), Some(prop)));
+    pub(super) fn reset_override(self, el: &ElementName, prop: &str) {
+        bridge::post_main(&pb::inspect_reset(el, prop));
         self.tools
             .overrides
-            .update(|list| list.retain(|o| !(o.selector == selector && o.prop == prop)));
+            .update(|list| list.retain(|o| !(o.el == *el && o.prop == prop)));
     }
 
     pub(super) fn reset_all_overrides(self) {
-        bridge::post_main(&pb::inspect_reset(None, None));
+        bridge::post_main(&pb::inspect_reset_all());
         self.tools.overrides.set(Vec::new());
         self.tools.extracted.set(None);
         if let Some(i) = self.tools.inspected.get_untracked() {
-            self.inspect(&i.selector);
+            self.inspect(&i.el);
         }
     }
 
@@ -2104,14 +2108,14 @@ impl StudioCtx {
             .with_untracked(|f| source_text(f, &file, e));
         let mark = place
             .is_none()
-            .then(|| self.tools.marked(&file, &e.selector))
+            .then(|| self.tools.marked(&file, &e.el))
             .flatten();
         self.tools
             .change_overrides(&file, shown, |list| reprint(list, &e.prints));
         // The panel shows this element, or keeps a change typed for it.
         self.tools
             .manual
-            .retext(&file, shown, &e.selector, &before, &e.text);
+            .retext(&file, shown, &e.el, &before, &e.text);
         self.save_text(file, vec![text_edit(e, before, place)], mark, Around::of(e));
     }
 
@@ -2140,12 +2144,12 @@ impl StudioCtx {
         self.reload_preview();
     }
 
-    /// Drops the failed text of `selector` alone, one the source has no
+    /// Drops the failed text of `el` alone, one the source has no
     /// element for: the frame shows its page again.
-    fn discard_text_of(self, file: &str, selector: &str) {
+    fn discard_text_of(self, file: &str, el: &ElementName) {
         self.tools
             .failed_text
-            .update(|list| list.retain(|f| !(f.file == file && f.selector == selector)));
+            .update(|list| list.retain(|f| !(f.file == file && f.el == *el)));
         self.reload_preview();
     }
 
@@ -2156,23 +2160,16 @@ impl StudioCtx {
     fn save_text(
         self,
         file: String,
-        edits: Vec<SourceEdit>,
+        edits: Vec<ElementEdit>,
         mark: Option<MarkedPlace>,
         around: Around,
     ) {
         let label = crate::manual_model::version_label(
-            &edits,
+            &ElementEdit::to_send(&edits),
             t(T::VersionText),
             self.shown_slide_untracked(),
         );
-        let mut req = SourceEditRequest {
-            file,
-            edits,
-            label: Some(label),
-            claim: Vec::new(),
-            held: Vec::new(),
-            page: None,
-        };
+        let mut write = TextWrite { file, edits };
         let path = format!("{}/source-edits", self.base());
         let writes = self.tools.text_writes;
         writes.update(|n| *n += 1);
@@ -2183,43 +2180,49 @@ impl StudioCtx {
         let work = async move {
             turn.ready().await;
             // `None`: the Studio is gone, and what failed with it.
-            failed.try_with_untracked(|f| expect_source(f, &req.file, &mut req.edits));
+            failed.try_with_untracked(|f| expect_source(f, &write.file, &mut write.edits));
             let found = mark.map(|mark| mark.get()).unwrap_or_default();
             if let Some(place) = found.place() {
-                for e in &mut req.edits {
-                    e.expect_place = Some(place);
+                for e in &mut write.edits {
+                    e.edit.expect_place = Some(place);
                 }
             }
             if found == Found::NotInSource {
-                return (req, Err(refused_unsent()), turn);
+                return (write, Err(refused_unsent()), turn);
             }
-            req.held = self.held_places(&req.file);
-            req.page = self.tools.shown_page();
+            let held = self.held_places(&write.file);
+            let req = SourceEditRequest {
+                file: write.file.clone(),
+                edits: ElementEdit::to_send(&write.edits),
+                label: Some(label),
+                claim: Vec::new(),
+                held: held.to_send(),
+                page: self.tools.shown_page(),
+            };
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
-            (req, res, turn)
+            let res = res.map(|r| {
+                let moved = held.moved(&r.followed);
+                (r, moved)
+            });
+            (write, res, turn)
         };
-        self.tasks.spawn_then(work, move |(req, res, turn)| {
+        self.tasks.spawn_then(work, move |(write, res, turn)| {
             writes.update(|n| *n = n.saturating_sub(1));
-            self.text_saved(&req, &around, res);
+            self.text_saved(&write, &around, res);
             // The next one sees what this one left.
             drop(turn);
         });
     }
 
     /// Shows how a write of text edits went; the edit panel can undo it.
-    fn text_saved(
-        self,
-        req: &SourceEditRequest,
-        around: &Around,
-        res: Result<SourceEditResponse, api::HttpError>,
-    ) {
+    fn text_saved(self, req: &TextWrite, around: &Around, res: Answer) {
         let active = self.active_untracked();
         let shown = active.as_deref() == Some(req.file.as_str());
         let m = self.tools.manual;
         match &res {
-            Ok(r) => {
+            Ok((r, moved)) => {
                 self.tools.page_written(r, &req.edits);
-                self.follow_places(&req.file, &r.followed);
+                self.follow_places(&req.file, moved);
                 // Read while this write was on its way: its place then was
                 // not known.
                 if shown
@@ -2230,29 +2233,31 @@ impl StudioCtx {
                 }
                 // Not told yet when typed early, or when tried again.
                 for e in text_steps(&req.edits) {
-                    m.retext(&req.file, shown, &e.selector, &e.before, &e.after);
+                    m.retext(&req.file, shown, &e.el, &e.before, &e.after);
                 }
                 if shown {
-                    m.record(t(T::VersionText), r, text_steps(&req.edits), &req.edits);
+                    m.record(t(T::VersionText), r, &req.edits, moved.clone());
                 }
             }
             // The source keeps the text before.
             Err(_) => {
                 for e in text_steps(&req.edits) {
-                    m.retext(&req.file, shown, &e.selector, &e.after, &e.before);
+                    m.retext(&req.file, shown, &e.el, &e.after, &e.before);
                 }
             }
         }
         let ok = res.is_ok();
-        let res = res.map(|r| (r.file.path, r.version.version)).map_err(|e| {
-            let not_in_source = super::manual_edit::not_in_source(&e);
-            let why = if not_in_source {
-                t(T::NotByHandText).to_owned()
-            } else {
-                self.failed_to(T::SaveFailed, &e)
-            };
-            Refused { why, not_in_source }
-        });
+        let res = res
+            .map(|(r, _)| (r.file.path, r.version.version))
+            .map_err(|e| {
+                let not_in_source = super::manual_edit::not_in_source(&e);
+                let why = if not_in_source {
+                    t(T::NotByHandText).to_owned()
+                } else {
+                    self.failed_to(T::SaveFailed, &e)
+                };
+                Refused { why, not_in_source }
+            });
         after_text_save(self.tools, active.as_deref(), req, around, res);
         if ok {
             self.release_reload();
@@ -2635,11 +2640,11 @@ fn failed_line(ctx: StudioCtx, f: FailedText) -> impl IntoView {
         let dropped = f.clone();
         view! {
             <button class="btn small" data-testid="text-edit-ask-ai" on:click=move |_| {
-                ctx.ask_ai(&super::manual_edit::ask_for_text(&f.file, &f.before, Some(&f.text), f.around.which(&f.selector)));
-                ctx.discard_text_of(&f.file, &f.selector);
+                ctx.ask_ai(&super::manual_edit::ask_for_text(&f.file, &f.before, Some(&f.text), f.around.which(&f.el)));
+                ctx.discard_text_of(&f.file, &f.el);
             }>{t(T::AskTheAi)}</button>
             <button class="btn small ghost" data-testid="text-edit-discard"
-                on:click=move |_| ctx.discard_text_of(&dropped.file, &dropped.selector)>{t(T::Discard)}</button>
+                on:click=move |_| ctx.discard_text_of(&dropped.file, &dropped.el)>{t(T::Discard)}</button>
         }
         .into_any()
     } else {
@@ -3472,6 +3477,10 @@ mod tests {
     use super::*;
     use od_contracts::ErrorCode;
 
+    fn named(selector: &str) -> ElementName {
+        ElementName::of_source(selector)
+    }
+
     #[test]
     fn a_check_lands_only_as_the_answer_to_the_last_one_from_this_loads_bridge() {
         use super::{A11y, a11y_landed, a11y_timed_out};
@@ -3590,7 +3599,7 @@ mod tests {
     fn a_reinspect_after_a_reload_is_the_same_element() {
         let read = |key: &str, size: &str| Inspected {
             key: Some(key.to_owned()),
-            selector: "p.lead".to_owned(),
+            el: named("p.lead"),
             tag: "p".to_owned(),
             text: "Fresh leaves daily.".to_owned(),
             styles: [("font-size".to_owned(), size.to_owned())].into(),
@@ -3636,7 +3645,7 @@ mod tests {
     #[test]
     fn overrides_group_per_element() {
         let o = |s: &str, p: &str, v: &str| Override {
-            selector: s.into(),
+            el: named(s),
             prop: p.into(),
             value: v.into(),
             tag: s.into(),
@@ -3650,12 +3659,12 @@ mod tests {
             o("h1", "font-size", "40px"),
         ]);
         assert_eq!(edits.len(), 2);
-        assert_eq!(edits[0].selector, "h1");
-        assert_eq!(edits[0].style.len(), 2);
-        assert_eq!(edits[0].style["color"].as_deref(), Some("red"));
-        assert!(edits[0].text.is_none());
-        assert_eq!(edits[0].expect_tag.as_deref(), Some("h1"));
-        assert_eq!(edits[0].expect_text.as_deref(), Some("h1 text"));
+        assert_eq!(edits[0].edit.selector, "h1");
+        assert_eq!(edits[0].edit.style.len(), 2);
+        assert_eq!(edits[0].edit.style["color"].as_deref(), Some("red"));
+        assert!(edits[0].edit.text.is_none());
+        assert_eq!(edits[0].edit.expect_tag.as_deref(), Some("h1"));
+        assert_eq!(edits[0].edit.expect_text.as_deref(), Some("h1 text"));
     }
 
     #[test]
@@ -3682,7 +3691,7 @@ mod tests {
             tools.saved("a.html", 3);
             tools.failed_text.set(vec![FailedText {
                 file: "a.html".to_owned(),
-                selector: "h1".to_owned(),
+                el: named("h1"),
                 before: "was".to_owned(),
                 text: "typed".to_owned(),
                 message: "no".to_owned(),
@@ -3753,7 +3762,7 @@ mod tests {
             let tools = Tools::new();
             let print = |text: &str| {
                 vec![pb::Print {
-                    selector: ".card".into(),
+                    el: named(".card"),
                     text: text.into(),
                 }]
             };
@@ -3762,16 +3771,16 @@ mod tests {
                 after: print("Hi world"),
                 ..Around::default()
             };
-            let req = |file: &str| SourceEditRequest {
+            let req = |file: &str| TextWrite {
                 file: file.into(),
-                edits: vec![SourceEdit {
-                    selector: "h1".into(),
-                    text: Some("Hi".into()),
-                    expect_text: Some("Hello".into()),
-                    ..SourceEdit::default()
-                }],
-                label: None,
-                ..SourceEditRequest::default()
+                edits: vec![ElementEdit::new(
+                    named("h1"),
+                    SourceEdit {
+                        text: Some("Hi".into()),
+                        expect_text: Some("Hello".into()),
+                        ..SourceEdit::default()
+                    },
+                )],
             };
             let texts = || {
                 tools
@@ -3800,7 +3809,7 @@ mod tests {
 
     fn ov(selector: &str, prop: &str, text: &str) -> Override {
         Override {
-            selector: selector.into(),
+            el: named(selector),
             prop: prop.into(),
             value: "red".into(),
             tag: "h1".into(),
@@ -3862,7 +3871,7 @@ mod tests {
             "the page is older than the file: later"
         );
         let edits = style_edits(&[tried(Some(was))]);
-        assert_eq!(edits[0].expect_place, Some(was));
+        assert_eq!(edits[0].edit.expect_place, Some(was));
     }
 
     /// #705: a text that a script changes does not say which element a style
@@ -3879,9 +3888,12 @@ mod tests {
             ..ov("body > p:nth-of-type(2)", "color", "1.250")
         };
         let edits = style_edits(std::slice::from_ref(&tried));
-        assert_eq!(edits[0].expect_text, None, "the page's, not the source's");
-        assert_eq!(edits[0].expect_tag.as_deref(), Some("h1"));
-        assert_eq!(edits[0].expect_place, Some(was));
+        assert_eq!(
+            edits[0].edit.expect_text, None,
+            "the page's, not the source's"
+        );
+        assert_eq!(edits[0].edit.expect_tag.as_deref(), Some("h1"));
+        assert_eq!(edits[0].edit.expect_place, Some(was));
         let land = |now| {
             let mut placed = Placed::default();
             placed.land(&tried, now);
@@ -3909,7 +3921,12 @@ mod tests {
             ),
         ];
         let cut = list[3].text.clone();
-        stepped_overrides(&mut list, "body > div > p", "New leaf", " Fresh  leaf ");
+        stepped_overrides(
+            &mut list,
+            &named("body > div > p"),
+            "New leaf",
+            " Fresh  leaf ",
+        );
         let texts: Vec<&str> = list.iter().map(|o| o.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -3924,22 +3941,22 @@ mod tests {
             ov("[data-od-id=\"x\"]", "color", "Welcome"),
             ov("[data-od-id=\"x\"] > h1:nth-of-type(1)", "color", "Hi"),
         ]);
-        assert_eq!(edits[0].selector, "[data-od-id=\"x\"]");
-        assert_eq!(edits[0].expect_tag.as_deref(), Some("h1"));
-        assert_eq!(edits[0].expect_text, None);
-        assert_eq!(edits[1].expect_text.as_deref(), Some("Hi"));
+        assert_eq!(edits[0].edit.selector, "[data-od-id=\"x\"]");
+        assert_eq!(edits[0].edit.expect_tag.as_deref(), Some("h1"));
+        assert_eq!(edits[0].edit.expect_text, None);
+        assert_eq!(edits[1].edit.expect_text.as_deref(), Some("Hi"));
     }
 
     #[test]
     fn a_saved_text_edit_updates_the_overrides_of_its_element() {
         let mut list = vec![ov("h1", "color", "Hello"), ov("p", "color", "Body")];
-        retext_overrides(&mut list, "h1", "  Hi\n there ");
+        retext_overrides(&mut list, &named("h1"), "  Hi\n there ");
         assert_eq!(list[0].text, "Hi there");
         assert_eq!(list[1].text, "Body");
         let edits = style_edits(&list);
-        assert_eq!(edits[0].expect_text.as_deref(), Some("Hi there"));
+        assert_eq!(edits[0].edit.expect_text.as_deref(), Some("Hi there"));
         // The print is capped like the bridge's.
-        retext_overrides(&mut list, "p", &"w".repeat(400));
+        retext_overrides(&mut list, &named("p"), &"w".repeat(400));
         assert_eq!(list[1].text.chars().count(), 160);
     }
 
@@ -3951,13 +3968,13 @@ mod tests {
             ov("p", "color", "B"),
         ];
         let skipped = [pb::Skipped {
-            selector: "h1".into(),
+            el: named("h1"),
             prop: "color".into(),
         }];
         assert_eq!(drop_skipped(&mut list, &skipped), 1);
         assert_eq!(
             list.iter()
-                .map(|o| (o.selector.as_str(), o.prop.as_str()))
+                .map(|o| (o.el.shown(), o.prop.as_str()))
                 .collect::<Vec<_>>(),
             [("h1", "margin"), ("p", "color")]
         );
@@ -3969,7 +3986,7 @@ mod tests {
         const K: Option<&str> = Some("k1");
         let e = |doc: Option<&str>| pb::TextEdit {
             key: K.map(str::to_owned),
-            selector: "h1".into(),
+            el: named("h1"),
             before: "A".into(),
             text: "B".into(),
             doc: doc.map(str::to_owned),
@@ -4022,7 +4039,7 @@ mod tests {
     fn the_last_texts_of_a_page_that_went_are_written_once() {
         let e = |key: &str, selector: &str, text: &str| pb::TextEdit {
             key: Some(key.into()),
-            selector: selector.into(),
+            el: named(selector),
             before: "A".into(),
             text: text.into(),
             doc: Some("a.html".into()),
@@ -4032,7 +4049,7 @@ mod tests {
         let texts = |known: Option<pb::TextEdit>, msgs: &[BridgeMsg]| {
             late_texts(known.as_ref(), msgs, Some("k1"))
                 .into_iter()
-                .map(|e| (e.selector, e.text))
+                .map(|e| (e.el.shown().to_owned(), e.text))
                 .collect::<Vec<_>>()
         };
         let one = |s: &str, t: &str| vec![(s.to_owned(), t.to_owned())];
@@ -4081,7 +4098,7 @@ mod tests {
     fn only_the_bridge_holds_the_edit_key() {
         let forged = pb::TextEdit {
             key: None,
-            selector: "h1".into(),
+            el: named("h1"),
             before: "A".into(),
             text: "B".into(),
             doc: Some("a.html".into()),
@@ -4117,15 +4134,16 @@ mod tests {
         let owner = Owner::new();
         owner.with(|| {
             let tools = Tools::new();
-            let req = |selector: &str| SourceEditRequest {
+            let req = |selector: &str| TextWrite {
                 file: "a.html".into(),
-                edits: vec![SourceEdit {
-                    selector: selector.into(),
-                    text: Some("Rose".into()),
-                    expect_text: Some("Lotus".into()),
-                    ..SourceEdit::default()
-                }],
-                ..SourceEditRequest::default()
+                edits: vec![ElementEdit::new(
+                    named(selector),
+                    SourceEdit {
+                        text: Some("Rose".into()),
+                        expect_text: Some("Lotus".into()),
+                        ..SourceEdit::default()
+                    },
+                )],
             };
             let made = Refused {
                 why: "by a script".to_owned(),
@@ -4150,11 +4168,11 @@ mod tests {
             // with this one; written, this one stays.
             let (edits, _) = tools.failed_text.with_untracked(|l| retried(l, "a.html"));
             assert_eq!(edits.len(), 1);
-            assert_eq!(edits[0].selector, "h1");
+            assert_eq!(edits[0].edit.selector, "h1");
             after_text_save(tools, a, &req("h1"), &around, Ok(("a.html".into(), 2)));
             assert_eq!(
-                tools.failed_text.with_untracked(|l| l[0].selector.clone()),
-                "h3"
+                tools.failed_text.with_untracked(|l| l[0].el.clone()),
+                named("h3")
             );
         });
     }
@@ -4170,12 +4188,16 @@ mod tests {
     #[test]
     fn a_failed_text_edit_is_kept_and_still_expects_the_source_text() {
         let place = Some(at(1, 2, 3));
-        let edit = |selector: &str, before: &str, text: &str| SourceEdit {
-            selector: selector.into(),
-            text: Some(text.into()),
-            expect_text: Some(before.into()),
-            expect_place: place,
-            ..SourceEdit::default()
+        let edit = |selector: &str, before: &str, text: &str| {
+            ElementEdit::new(
+                named(selector),
+                SourceEdit {
+                    text: Some(text.into()),
+                    expect_text: Some(before.into()),
+                    expect_place: place,
+                    ..SourceEdit::default()
+                },
+            )
         };
         let mut failed = Vec::new();
         keep_failed(
@@ -4189,7 +4211,7 @@ mod tests {
         keep_failed(
             &mut failed,
             "a.html",
-            &[SourceEdit::default()],
+            &[ElementEdit::new(named("h1"), SourceEdit::default())],
             &Around::default(),
             &no(),
         );
@@ -4199,7 +4221,7 @@ mod tests {
         // source still has "Hello".
         let again = pb::TextEdit {
             key: Some("k".into()),
-            selector: "h1".into(),
+            el: named("h1"),
             before: "New".into(),
             text: "Newer".into(),
             doc: Some("a.html".into()),
@@ -4212,14 +4234,17 @@ mod tests {
         );
         assert_eq!(source_text(&failed, "b.html", &again).0, "New");
         // The panel reads it: by the text the source has (#705).
-        let print = |typing, shown| source_print(&failed, typing, "a.html", "h1", shown);
+        let print = |typing, shown| source_print(&failed, typing, "a.html", &named("h1"), shown);
         assert_eq!(print(None, "New"), "Hello");
         assert_eq!(print(Some(&again), "Newe"), "Hello", "while it is typed");
         assert_eq!(print(None, "7"), "7", "a script changed it");
-        assert_eq!(source_print(&failed, None, "a.html", "h2", "New"), "New");
+        assert_eq!(
+            source_print(&failed, None, "a.html", &named("h2"), "New"),
+            "New"
+        );
         // Typed while the write that then failed was on its way.
         let mut late = [edit("h1", "New", "Newer"), edit("h2", "New", "Newer")];
-        late[0].expect_place = None;
+        late[0].edit.expect_place = None;
         expect_source(&failed, "a.html", &mut late);
         assert_eq!(
             late,
@@ -4254,7 +4279,7 @@ mod tests {
         // Written: gone; the other element is still kept.
         drop_written(&mut failed, "a.html", &[edit("h1", "Hello", "Newer")]);
         assert_eq!(failed.len(), 1);
-        assert_eq!(failed[0].selector, "p");
+        assert_eq!(failed[0].el, named("p"));
         drop_written(&mut failed, "b.html", &[edit("p", "Lead", "L2")]);
         assert_eq!(failed.len(), 1);
     }
@@ -4416,5 +4441,53 @@ mod tests {
             deliverable_warning(d(DeliverableValidation::Valid), false),
             None
         );
+    }
+
+    /// #704: a script drew the element again between two styles. The one
+    /// tried last is written, as one edit, by the selector of now.
+    #[test]
+    fn a_style_tried_after_a_script_drew_the_element_again_wins() {
+        let name = |selector: &str| -> ElementName {
+            let sent = serde_json::json!({ "selector": selector, "element": "[data-od-id=\"b\"]" });
+            serde_json::from_value(sent).unwrap()
+        };
+        let (was, now) = (
+            name("html > p:nth-of-type(1):not([data-od-remade])"),
+            name("[data-od-id=\"b\"]"),
+        );
+        let tried = |el: &ElementName, prop: &str, value: &str, place| Override {
+            el: el.clone(),
+            value: value.into(),
+            place,
+            ..ov("", prop, "Buy")
+        };
+        let at = |own| {
+            Some(ElementPlace {
+                own,
+                ..ElementPlace::default()
+            })
+        };
+        for (was, now) in [(&was, &now), (&now, &was)] {
+            let mut list = Vec::new();
+            try_style(&mut list, tried(was, "margin", "0", at(1)));
+            try_style(&mut list, tried(was, "color", "red", at(2)));
+            try_style(&mut list, tried(now, "color", "blue", None));
+            let edits = style_edits(&list);
+            assert_eq!(edits.len(), 1, "{edits:?}");
+            let edit = &edits[0].edit;
+            assert_eq!(edit.style["color"].as_deref(), Some("blue"));
+            assert_eq!(edit.style["margin"].as_deref(), Some("0"));
+            assert_eq!(edit.selector, now.to_send());
+            assert_eq!(edit.expect_place, at(1), "checked at each load");
+        }
+        let one = |el: &ElementName| Inspected {
+            el: el.clone(),
+            ..Inspected::default()
+        };
+        assert!(
+            !same_inspected(&one(&was), &one(&now)),
+            "drawn by its new name"
+        );
+        assert!(same_inspected(&one(&was), &one(&was)));
     }
 }

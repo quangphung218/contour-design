@@ -2097,6 +2097,19 @@
     return was ? was + REMADE : selectorFor(el, true) + MADE;
   }
 
+  // What the host tells `el` by, for as long as it is that element: a script
+  // that makes it again changes its name, not its key. A path in the source
+  // from the nearest `data-od-id`; the name of one that a script made.
+  function editKey(el) {
+    var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
+    return (rec && sourceSelector(rec)) || editSelector(el);
+  }
+
+  // The key of the element that a message of the host is about.
+  function keyIn(data) {
+    return String(data.element == null ? data.selector || '' : data.element);
+  }
+
   var CODE_TAGS = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/;
 
   // The element's text as the source reads it: no script or style code,
@@ -2131,6 +2144,7 @@
     return {
       odId: el.getAttribute('data-od-id'),
       selector: selectExact ? editSelector(el) : selectorFor(el),
+      element: selectExact ? editKey(el) : null,
       tag: el.tagName.toLowerCase(),
       text: plainText(el),
       rect: { x: r.left, y: r.top, width: r.width, height: r.height }
@@ -2362,6 +2376,7 @@
         if (!hidden && !c.firstElementChild && (r.width < 4 || r.height < 4)) continue;
         out.push({
           selector: editSelector(c),
+          element: editKey(c),
           odId: c.getAttribute('data-od-id'),
           tag: tag.toLowerCase(),
           kind: layerKind(c),
@@ -2914,8 +2929,9 @@
   // ---------------------------------------------------------------------
   // Inspect: read an element's computed style and override it inline.
   // Each override remembers the inline value it replaced, so reset puts
-  // the element back exactly. Overrides are keyed by selector; the host
-  // replays its unsaved ones after a reload.
+  // the element back exactly. Overrides are kept by the element's key, with
+  // the selector it was last named by; the host replays its unsaved ones
+  // after a reload.
   // ---------------------------------------------------------------------
   var INSPECT_PROPS = [
     'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'line-height',
@@ -2923,7 +2939,7 @@
     'width', 'height', 'opacity'
   ];
   var PROP_RE = /^-{0,2}[a-zA-Z][a-zA-Z0-9-]{0,63}$/;
-  var overrides = Object.create(null); // selector -> { prop -> {value, was, wasPriority} }
+  var overrides = Object.create(null); // key -> { selector, props: { prop -> {value, was, wasPriority} } }
 
   function find(selector) {
     try {
@@ -3017,18 +3033,18 @@
     };
   }
 
-  var inspectedAt = null; // the last `od:inspect-result`: { selector, el }
+  var inspectedAt = null; // the last `od:inspect-result`: { key, el }
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
   // `again`: after a change the host asked for.
-  function inspectResult(selector, text, again) {
+  function inspectResult(selector, key, text, again) {
     var el = findEdited(selector);
     if (el && text != null && !holdsMatch(el, text)) el = null;
     // Read once for an element: a style tried comes back here at each key.
     var near = !el ? null : again && inspectedAt && inspectedAt.el === el ? inspectedAt.alike : alike(el);
-    inspectedAt = { selector: selector, el: el, alike: near };
+    inspectedAt = { key: key, el: el, alike: near };
     if (!el) {
-      postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, missing: true });
+      postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, element: key, missing: true });
       return;
     }
     var cs = getComputedStyle(el);
@@ -3036,7 +3052,7 @@
     INSPECT_PROPS.forEach(function (p) {
       styles[p] = cs.getPropertyValue(p);
     });
-    var own = overrides[selector] || {};
+    var own = overrides[key] ? overrides[key].props : {};
     var set = {};
     Object.keys(own).forEach(function (p) {
       set[p] = own[p].value;
@@ -3046,6 +3062,7 @@
       type: 'od:inspect-result',
       key: EDIT_KEY,
       selector: selector,
+      element: key,
       odId: info.odId,
       tag: info.tag,
       text: info.text,
@@ -3057,11 +3074,13 @@
     });
   }
 
-  function setOverride(selector, prop, value) {
+  function setOverride(selector, key, prop, value) {
     var el = findEdited(selector);
     if (!el || !PROP_RE.test(String(prop))) return;
     prop = String(prop).toLowerCase();
-    var own = overrides[selector] || (overrides[selector] = Object.create(null));
+    var kept = overrides[key] || (overrides[key] = { props: Object.create(null) });
+    kept.selector = selector;
+    var own = kept.props;
     if (!own[prop]) {
       own[prop] = { was: el.style.getPropertyValue(prop), wasPriority: el.style.getPropertyPriority(prop) };
     }
@@ -3070,10 +3089,10 @@
     redrawOutlines();
   }
 
-  function resetOverride(selector, prop) {
-    var own = overrides[selector];
-    if (!own) return;
-    var el = findEdited(selector);
+  function resetOverride(key, prop, selector) {
+    if (!overrides[key]) return;
+    var own = overrides[key].props;
+    var el = findEdited(selector || overrides[key].selector);
     Object.keys(own).forEach(function (p) {
       if (prop && p !== prop) return;
       if (el) {
@@ -3084,7 +3103,7 @@
       }
       delete own[p];
     });
-    if (!Object.keys(own).length) delete overrides[selector];
+    if (!Object.keys(own).length) delete overrides[key];
     redrawOutlines();
   }
 
@@ -3108,8 +3127,8 @@
       var el = findEdited(selector);
       var same = el && (!it.tag || (el.tagName.toLowerCase() === String(it.tag) &&
           (it.scripted === true || anchored(selector) || plainText(el) === String(it.text || ''))));
-      if (same) setOverride(selector, it.prop, it.value);
-      else skipped.push({ selector: selector, prop: String(it.prop || '') });
+      if (same) setOverride(selector, keyIn(it), it.prop, it.value);
+      else skipped.push({ selector: selector, element: keyIn(it), prop: String(it.prop || '') });
     });
     if (skipped.length) post('od:inspect-replay-skipped', { items: skipped });
   }
@@ -3117,8 +3136,9 @@
   function extractOverrides() {
     var items = [];
     var css = '';
-    Object.keys(overrides).forEach(function (sel) {
-      var own = overrides[sel];
+    Object.keys(overrides).forEach(function (key) {
+      var own = overrides[key].props;
+      var sel = overrides[key].selector;
       var body = Object.keys(own).map(function (p) {
         items.push({ selector: sel, prop: p, value: own[p].value });
         return '  ' + p + ': ' + own[p].value + ';';
@@ -3149,9 +3169,10 @@
   // the override is put back only on an element that reads as it says.
   function printsAround(el) {
     var out = [];
-    Object.keys(overrides).forEach(function (sel) {
+    Object.keys(overrides).forEach(function (key) {
+      var sel = overrides[key].selector;
       var holder = findEdited(sel);
-      if (holder && holder.contains(el)) out.push({ selector: sel, text: plainText(holder) });
+      if (holder && holder.contains(el)) out.push({ selector: sel, element: key, text: plainText(holder) });
     });
     return out;
   }
@@ -3165,6 +3186,7 @@
       key: EDIT_KEY,
       active: !!cur,
       selector: cur ? cur.selector : '',
+      element: cur ? cur.key : '',
       tag: cur ? cur.el.tagName.toLowerCase() : '',
       before: cur ? cur.before : '',
       text: cur ? cur.el.textContent || '' : '',
@@ -3192,6 +3214,7 @@
         type: 'od:text-edit',
         key: EDIT_KEY,
         selector: cur.selector,
+        element: cur.key,
         odId: el.getAttribute('data-od-id'),
         tag: el.tagName.toLowerCase(),
         before: cur.before,
@@ -3214,9 +3237,9 @@
   // another before it meanwhile). It ends a text edit just started there,
   // unless the text was changed: that is the user's, and the host keeps it.
   // `not` false: the source has its text after all (a counter got to it).
-  function markNotInSource(selector, not) {
+  function markNotInSource(selector, key, not) {
     var el = findEdited(selector);
-    if (!el || !inspectedAt || inspectedAt.selector !== selector || inspectedAt.el !== el) return;
+    if (!el || !inspectedAt || inspectedAt.key !== key || inspectedAt.el !== el) return;
     if (!not) {
       notInSource.delete(el);
       return;
@@ -3235,6 +3258,7 @@
       el: el,
       before: el.textContent || '',
       selector: editSelector(el),
+      key: editKey(el),
       alike: alike(el),
       doc: editDoc,
       prints: printsAround(el),
@@ -3687,20 +3711,20 @@
         queueSize();
         break;
       case 'od:inspect':
-        inspectResult(String(data.selector || ''), typeof data.text === 'string' ? data.text : null);
+        inspectResult(String(data.selector || ''), keyIn(data), typeof data.text === 'string' ? data.text : null);
         break;
       case 'od:inspect-set':
-        setOverride(String(data.selector || ''), data.prop, data.value);
-        inspectResult(String(data.selector || ''), null, true);
+        setOverride(String(data.selector || ''), keyIn(data), data.prop, data.value);
+        inspectResult(String(data.selector || ''), keyIn(data), null, true);
         break;
       case 'od:inspect-reset':
         if (data.selector == null) {
-          Object.keys(overrides).forEach(function (sel) {
-            resetOverride(sel, null);
+          Object.keys(overrides).forEach(function (key) {
+            resetOverride(key, null);
           });
         } else {
-          resetOverride(String(data.selector), data.prop ? String(data.prop) : null);
-          inspectResult(String(data.selector), null, true);
+          resetOverride(keyIn(data), data.prop ? String(data.prop) : null, String(data.selector));
+          inspectResult(String(data.selector), keyIn(data), null, true);
         }
         break;
       case 'od:inspect-replay':
@@ -3716,7 +3740,7 @@
         if (!startEdit(findEdited(String(data.selector || '')))) post('od:text-refused', {});
         break;
       case 'od:not-in-source':
-        markNotInSource(String(data.selector || ''), data.not !== false);
+        markNotInSource(String(data.selector || ''), keyIn(data), data.not !== false);
         break;
       case 'od:text-set':
         setText(String(data.selector || ''), data.text);

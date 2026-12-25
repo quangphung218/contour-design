@@ -231,6 +231,12 @@ async fn an_element_the_source_does_not_have_has_its_own_code() {
         refused(post("source-edits", body).await),
         "ELEMENT_NOT_IN_SOURCE"
     );
+    // A style asks for what the source read when it was tried: that this is
+    // not so is told as a change, also of the very page shown.
+    let mut body =
+        edits(json!({"selector": changed, "style": {"color": "red"}, "expectText": "New"}));
+    body["page"] = json!(tag);
+    assert_eq!(refused(post("source-edits", body).await), "CONFLICT");
     // One the bridge knows a script made, whatever the file is by now.
     let made = at("p:nth-of-type(1):not([data-od-made])");
     for page in [None, Some("another"), Some(tag.as_str())] {

@@ -1,6 +1,7 @@
 //! Messages of the preview bridge (`bridges/od-bridge.js`, spec 4.1) as the
 //! host sees them. Decoding is lenient: unknown types become `Other`.
 
+use crate::element_name::{ElementKey, ElementName};
 use od_contracts::CommentRect;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,7 +13,11 @@ use std::collections::BTreeMap;
 pub struct Picked {
     #[serde(default)]
     pub od_id: Option<String>,
+    /// Where a comment is anchored.
     pub selector: String,
+    /// See [`Self::name`].
+    #[serde(default)]
+    pub element: Option<ElementKey>,
     #[serde(default)]
     pub tag: String,
     #[serde(default)]
@@ -23,6 +28,14 @@ pub struct Picked {
     pub label: Option<String>,
     #[serde(default)]
     pub rect: CommentRect,
+}
+
+impl Picked {
+    /// The element, as edit mode names it.
+    #[must_use]
+    pub fn name(&self) -> ElementName {
+        ElementName::keyed(&self.selector, self.element.clone())
+    }
 }
 
 /// Where a located comment's element is now (`None`: no longer matches).
@@ -40,7 +53,8 @@ pub struct Located {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
-    pub selector: String,
+    #[serde(flatten)]
+    pub el: ElementName,
     #[serde(default)]
     pub od_id: Option<String>,
     #[serde(default)]
@@ -64,7 +78,8 @@ pub struct Inspected {
     /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
     #[serde(default)]
     pub key: Option<String>,
-    pub selector: String,
+    #[serde(flatten)]
+    pub el: ElementName,
     /// The selector no longer matches (the page reloaded or changed).
     #[serde(default)]
     pub missing: bool,
@@ -101,7 +116,8 @@ pub struct Alike {
 /// it, only on an element that still reads the same.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct Override {
-    pub selector: String,
+    #[serde(flatten)]
+    pub el: ElementName,
     pub prop: String,
     pub value: String,
     #[serde(default)]
@@ -122,7 +138,8 @@ pub struct Override {
 /// no longer reads as it did.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Skipped {
-    pub selector: String,
+    #[serde(flatten)]
+    pub el: ElementName,
     pub prop: String,
 }
 
@@ -130,7 +147,8 @@ pub struct Skipped {
 /// prints it (`plainText` in the bridge).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Print {
-    pub selector: String,
+    #[serde(flatten)]
+    pub el: ElementName,
     #[serde(default)]
     pub text: String,
 }
@@ -142,7 +160,8 @@ pub struct TextEdit {
     /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
     #[serde(default)]
     pub key: Option<String>,
-    pub selector: String,
+    #[serde(flatten)]
+    pub el: ElementName,
     #[serde(default)]
     pub tag: String,
     #[serde(default)]
@@ -460,6 +479,24 @@ pub fn mark_holding(selector: &str, text: &str) -> Value {
     json!({ "type": "od:mark", "selector": selector, "scroll": true, "text": text })
 }
 
+/// A message about `el`: its selector and its key, and what `msg` says.
+fn about(el: &ElementName, mut msg: Value) -> Value {
+    if let (Value::Object(msg), Ok(Value::Object(name))) = (&mut msg, serde_json::to_value(el)) {
+        msg.extend(name);
+    }
+    msg
+}
+
+/// Host → bridge: outline `el`, picked in edit mode, scrolled into view when
+/// `scroll`; `text`: only if it holds this ([`mark_holding`]).
+#[must_use]
+pub fn mark_picked(el: &ElementName, scroll: bool, text: Option<&str>) -> Value {
+    about(
+        el,
+        json!({ "type": "od:mark", "scroll": scroll, "text": text }),
+    )
+}
+
 /// Host → bridge: run the accessibility check on the page as it renders
 /// now; the answer (`od:a11y-result`) carries `request_id`.
 #[must_use]
@@ -493,30 +530,38 @@ pub fn locate<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> Value 
     json!({ "type": "od:locate", "items": items })
 }
 
-/// Host → bridge: report `selector`'s computed style and overrides.
+/// Host → bridge: report the computed style and overrides of `el`.
 #[must_use]
-pub fn inspect(selector: &str) -> Value {
-    json!({ "type": "od:inspect", "selector": selector })
+pub fn inspect(el: &ElementName) -> Value {
+    about(el, json!({ "type": "od:inspect" }))
 }
 
 /// Host → bridge: [`inspect`], with the element missing unless it holds
 /// Find's match `text` (#563).
 #[must_use]
-pub fn inspect_holding(selector: &str, text: &str) -> Value {
-    json!({ "type": "od:inspect", "selector": selector, "text": text })
+pub fn inspect_holding(el: &ElementName, text: &str) -> Value {
+    about(el, json!({ "type": "od:inspect", "text": text }))
 }
 
 /// Host → bridge: override one inline style property.
 #[must_use]
-pub fn inspect_set(selector: &str, prop: &str, value: &str) -> Value {
-    json!({ "type": "od:inspect-set", "selector": selector, "prop": prop, "value": value })
+pub fn inspect_set(el: &ElementName, prop: &str, value: &str) -> Value {
+    about(
+        el,
+        json!({ "type": "od:inspect-set", "prop": prop, "value": value }),
+    )
 }
 
-/// Host → bridge: undo overrides of `selector` (one `prop`, or all), or of
-/// every element when `selector` is `None`.
+/// Host → bridge: undo the override of `prop` on `el`.
 #[must_use]
-pub fn inspect_reset(selector: Option<&str>, prop: Option<&str>) -> Value {
-    json!({ "type": "od:inspect-reset", "selector": selector, "prop": prop })
+pub fn inspect_reset(el: &ElementName, prop: &str) -> Value {
+    about(el, json!({ "type": "od:inspect-reset", "prop": prop }))
+}
+
+/// Host → bridge: undo every override of every element.
+#[must_use]
+pub fn inspect_reset_all() -> Value {
+    json!({ "type": "od:inspect-reset", "selector": null })
 }
 
 /// Host → bridge: set these overrides again (after a reload).
@@ -539,31 +584,31 @@ pub fn edit_mode(enabled: bool, doc: Option<&str>) -> Value {
     json!({ "type": "od:edit-mode", "enabled": enabled, "doc": doc })
 }
 
-/// Host → bridge: type in `selector`'s text, as a double-click on it does.
+/// Host → bridge: type in the text of `el`, as a double-click on it does.
 #[must_use]
-pub fn text_start(selector: &str) -> Value {
-    json!({ "type": "od:text-start", "selector": selector })
+pub fn text_start(el: &ElementName) -> Value {
+    about(el, json!({ "type": "od:text-start" }))
 }
 
-/// Host → bridge: the source has no element at `selector`, the one last
-/// inspected (#692), so its text is not typed in.
+/// Host → bridge: the source does not have `el`, the element last inspected
+/// (#692), so its text is not typed in.
 #[must_use]
-pub fn not_in_source(selector: &str) -> Value {
-    json!({ "type": "od:not-in-source", "selector": selector })
+pub fn not_in_source(el: &ElementName) -> Value {
+    about(el, json!({ "type": "od:not-in-source" }))
 }
 
 /// Host → bridge: takes back [`not_in_source`]: the text a script changed is
 /// the source's by now (a counter got to it, #705).
 #[must_use]
-pub fn in_source(selector: &str) -> Value {
-    json!({ "type": "od:not-in-source", "selector": selector, "not": false })
+pub fn in_source(el: &ElementName) -> Value {
+    about(el, json!({ "type": "od:not-in-source", "not": false }))
 }
 
-/// Host → bridge: show `text` in `selector`, which the host writes to the
-/// source from its panel; answered by `od:text-prints`.
+/// Host → bridge: show `text` in `el`, which the host writes to the source
+/// from its panel; answered by `od:text-prints`.
 #[must_use]
-pub fn text_set(selector: &str, text: &str) -> Value {
-    json!({ "type": "od:text-set", "selector": selector, "text": text })
+pub fn text_set(el: &ElementName, text: &str) -> Value {
+    about(el, json!({ "type": "od:text-set", "text": text }))
 }
 
 /// Palette presets the bridge knows, in menu order.
@@ -717,7 +762,7 @@ mod tests {
             ),
             Some(BridgeMsg::TextEdit(TextEdit {
                 key: None,
-                selector: "h1".into(),
+                el: ElementName::of_source("h1"),
                 tag: "h1".into(),
                 before: "A".into(),
                 text: "B".into(),
@@ -733,7 +778,7 @@ mod tests {
                 active: true,
                 edit: TextEdit {
                     key: Some("k1".into()),
-                    selector: "h1".into(),
+                    el: ElementName::of_source("h1"),
                     before: "A".into(),
                     text: "AB".into(),
                     doc: Some("a.html".into()),
@@ -755,7 +800,7 @@ mod tests {
             Some(BridgeMsg::TextPrints {
                 key: Some("k1".into()),
                 prints: vec![Print {
-                    selector: ".card".into(),
+                    el: ElementName::of_source(".card"),
                     text: "Hi".into()
                 }]
             })
@@ -774,7 +819,7 @@ mod tests {
             ),
             Some(BridgeMsg::InspectReplaySkipped {
                 items: vec![Skipped {
-                    selector: "h1".into(),
+                    el: ElementName::of_source("h1"),
                     prop: "color".into(),
                 }]
             })
@@ -832,8 +877,12 @@ mod tests {
         assert_eq!(mark(None, false)["selector"], Value::Null);
         assert_eq!(mark(Some("h1"), true).get("text"), None);
         assert_eq!(mark_holding("h1", "49 USD")["text"], "49 USD");
-        assert_eq!(inspect_holding("h1", "49 USD")["text"], "49 USD");
-        assert_eq!(inspect("h1").get("text"), None);
+        let h1 = ElementName::of_source("h1");
+        assert_eq!(inspect_holding(&h1, "49 USD")["text"], "49 USD");
+        assert_eq!(
+            inspect(&h1),
+            json!({ "type": "od:inspect", "selector": "h1", "element": "h1" })
+        );
         assert_eq!(layers_request()["type"], "od:layers-request");
     }
 }

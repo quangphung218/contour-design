@@ -1870,6 +1870,76 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await wrote(now('tea.html', 'mug.html'), 'the link');
       await undone('the link');
     }
+    // Drawn again between two changes, one element has two selectors: the app
+    // must take them for one. By its path, and by a `data-od-id` with twins.
+    const twice = (title) => `<!doctype html><html><head><style>#l p, #l a { display: block; padding: 6px; }</style></head><body><h1>${title}</h1><div id="l">
+<p>Lotus</p><p data-od-id="t1">Tea</p><p data-od-id="t2">Tea</p><a href="tea.html">More</a><a data-od-id="a2" href="tea.html">More</a>
+</div><script>window.again = function () { l.innerHTML = l.innerHTML; l.dataset.again = '1'; };</script></body></html>`;
+    const again = () => s.frame.locator('body').evaluate(() => window.again());
+    let title = 0;
+    const fresh = async () => {
+      const from = twice(`Shop ${++title}`);
+      s.write('index.html', from);
+      await s.frame.locator('h1', { hasText: `Shop ${title}` }).waitFor();
+      await s.settled();
+      return from;
+    };
+    const count = () => s.id('overrides-count').count();
+    const [RED, BLUE] = ['rgb(200, 0, 0)', 'rgb(0, 0, 200)'];
+    const tried = async (el, colour) => {
+      await s.style('color', colour);
+      await until(async () => (await s.css(el, 'color')) === colour || s.css(el, 'color'), `${el}: ${colour} tried`);
+    };
+    for (const el of ['#l p:first-child', '[data-od-id="t2"]']) {
+      // Red once drawn again, blue on the page that loaded after that.
+      await fresh();
+      await again();
+      await s.pick(el, 'p');
+      await tried(el, RED);
+      let from = await fresh();
+      await until(async () => (await s.css(el, 'color')) === RED || s.css(el, 'color'), `${el}: red put back`);
+      await s.pick('h1', 'h1');
+      await s.pick(el, 'p');
+      await tried(el, BLUE);
+      await s.id('manual-apply-style').click();
+      const blue = from.replace(el[0] === '#' ? '<p>Lotus' : '<p data-od-id="t2">', (m) => m.replace(/(<p[^>]*)>/, `$1 style="color: ${BLUE}">`));
+      await until(async () => s.file() === blue || s.file(), `${el}: the colour shown is the one written`);
+      // Two colours, the page drawn again between them: Reset all takes both.
+      // It is pressed again at once: no other element was picked meanwhile.
+      await fresh();
+      await s.pick(el, 'p');
+      const own = await s.css(el, 'color');
+      await tried(el, RED);
+      await again();
+      await s.frame.locator(el).click({ position: { x: 40, y: 8 } });
+      await tried(el, BLUE);
+      assert.equal(await count(), 1);
+      await s.id('style-reset-all').click();
+      await until(async () => (await s.css(el, 'color')) === own || s.css(el, 'color'), `${el}: as it was`);
+      assert.equal(await count(), 0, `${el}: a style is left`);
+    }
+    for (const el of ['#l a:nth-of-type(1)', '[data-od-id="a2"]']) {
+      // An address typed stays in its field, and goes to its link.
+      const from = await fresh();
+      await s.pick('h1', 'h1');
+      await s.pick(el, 'a');
+      await s.id('manual-tab-content').click();
+      await s.id('manual-href').fill('mug.html');
+      await again();
+      await s.frame.locator(el).click();
+      await s.settled();
+      assert.equal(await s.id('manual-href').inputValue(), 'mug.html', `${el}: what was typed went`);
+      assert.equal(await s.id('manual-others').count(), 0, `${el}: taken for another element`);
+      await s.id('manual-apply-content').click();
+      const at = from.indexOf(el[0] === '#' ? '<a href' : '<a data-od-id');
+      const linked = from.slice(0, at) + from.slice(at).replace('tea.html', 'mug.html');
+      await until(async () => s.file() === linked || s.file(), `${el}: the address`);
+    }
+    // No mark of a script's element in what the panel shows of its path.
+    await fresh();
+    await again();
+    await s.pick('#l p:first-child', 'p');
+    assert.match(await s.id('manual-element').locator('header strong').getAttribute('title'), /p:nth-of-type\(1\)$/);
   },
 
   /** With no script, a press on each element reads the one it read before

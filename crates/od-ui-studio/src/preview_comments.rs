@@ -1078,6 +1078,7 @@ mod draft_tests {
         Picked {
             od_id: None,
             selector: selector.to_owned(),
+            element: None,
             tag: "h1".to_owned(),
             text: "Title".to_owned(),
             label: None,
