@@ -1468,6 +1468,9 @@ Element.prototype.getBoundingClientRect = function () {
     await before('TextColor').click();
     await until(async () => (await s.css('#part', 'color')) === 'rgba(1, 2, 3, 0.5)', 'its alpha back');
     // Arrows go through the colours, and Enter chooses.
+    // The app gives the focus back in the next frame: a key pressed before that
+    // goes to another swatch than the one Enter presses.
+    await until(() => s.page.evaluate(() => document.activeElement?.matches('[role=radio][aria-checked=true]') === true), 'the focus given back');
     await s.swatch('color', '#01020380').focus();
     const names = await s.colors('color');
     await s.page.keyboard.press('ArrowRight');
