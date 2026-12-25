@@ -10,6 +10,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 - The browser kept running between operations, browser contexts of each operation's own (`src/warm.rs`).
 - Page settle, animations, captures (`src/script.rs`), ffmpeg helpers.
 - What a page adds late: `src/watch.js` runs before the page and notes it, `src/late.js` waits for it.
+- The clock of a film's animations (`src/film.rs`).
 - The dialogs a page opens (`src/dialogs.rs`): closed, as nobody is there to answer.
 - The request gate: what a page may load (`src/gate.rs`).
 
@@ -112,11 +113,13 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     after the wait began loads the page again and exports it at once, `late` (`CdpRenderer::still`, `Purpose::Plain`),
     within `RESCUE_LIMIT`; a browser that quit still fails. Open a new still export through `CdpRenderer::still`.
     - `tests/interrupted.rs` (real Chrome)
-21. Frame N of a film shows the page's animations as they are at N / fps, however slow the computer is. Their clock
-    stands still from before the page loads (`Session::watch`: CDP `Animation.setPlaybackRate` 0, in every tab), and
-    `script::frame_ready` puts each one at the film's time. It keeps every animation it has seen, also in shadow roots
-    and frames, and stops at the end of each, where the page may start the next one. A new kind of animation needs a
-    row in `ROWS` of the test.
+21. Frame N of a film shows the page's animations as they are at N / fps, however slow the computer is, in every tab.
+    Their clock stands still from before the page loads (`src/film.rs:FilmClock`), so an animation that nothing puts at
+    the film's time stays at its start: none may be missed. `script::frame_ready` finds what `getAnimations()` lists,
+    also in open shadow roots and frames; `FilmClock::hand_over` brings the rest (closed shadow roots, SVG `<use>`).
+    On the way to a frame `Session::show_frame` stops where an animation begins or ends, as the page may start the next
+    one there; each stop is a step of its own. When a timeline may start CSS animations, no frame is skipped on the way.
+    A new kind of animation needs a row in `ROWS` of the test.
     - `tests/films.rs` (real Chrome)
 
 ## Traps
@@ -141,6 +144,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
   `RTCPeerConnection` in a script of ours misses popups and sandboxed frames.
 - A CSS animation on a view timeline has a percentage as `endTime`, so `odFinishAnimations` pauses it at its start.
   `late.js` then puts it where it is in the middle of the window.
+- `Animation.resolveAnimation` lets go of the object it gave before: use each one before you ask for the next.
 
 ## Check
 - Most launch tests run only on macOS. CI runs them in the `chrome-macos` job of `../../.github/workflows/ci.yml`,

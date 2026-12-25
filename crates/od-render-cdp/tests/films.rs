@@ -16,6 +16,7 @@ use od_export::renderer::frame_file_name;
 use od_export::{FrameOptions, RenderTarget, Renderer};
 use od_render_cdp::CdpRenderer;
 use std::path::Path;
+use std::time::Duration;
 
 /// The page is busy for this long right after it loaded, ms: longer than any
 /// animation of [`ROWS`], as a slow computer is.
@@ -108,6 +109,42 @@ first.onfinish = () => finish.animate(GO, 750);</script>"#,
         |t| moving(t, 0.0, 550.0, 600.0 / 0.55) + moving(t, 550.0, 1300.0, 800.0),
     ),
     (
+        "Web Animations backwards, fill none",
+        r#"<b id="bare"></b><script>bare.animate(GO, 750).reverse();</script>"#,
+        |t| {
+            if t < 750.0 {
+                600.0 - t / 1000.0 * 800.0
+            } else {
+                0.0
+            }
+        },
+    ),
+    (
+        "one animation after another begins, by animationstart",
+        r#"<style>.wait { animation: still 1s .65s linear; } @keyframes still { to { opacity: 1; } }</style>
+<b id="starts" class="wait"></b>
+<script>starts.addEventListener('animationstart', () => starts.animate(GO, 750));</script>"#,
+        |t| moving(t, 650.0, 1400.0, 800.0),
+    ),
+    (
+        "one animation after another, by a timer that the end of the first sets",
+        r#"<b id="timed"></b>
+<script>timed.animate(GO, 650).onfinish = () => setTimeout(() => setTimeout(() => timed.animate(GO, 750), 0), 0);</script>"#,
+        |t| moving(t, 0.0, 650.0, 600.0 / 0.65) + moving(t, 650.0, 1400.0, 800.0),
+    ),
+    (
+        "in a closed shadow root",
+        r#"<div id="sealed"></div><script>sealed.attachShadow({ mode: 'closed' }).innerHTML =
+'<style>@keyframes go { to { transform: translateX(600px); } } b { position: absolute; left: 0; width: 40px; height: 40px; background: #000; animation: go .75s linear both; }</style><b></b>';</script>"#,
+        |t| t.min(750.0) / 1000.0 * 800.0,
+    ),
+    (
+        "in what an SVG <use> shows",
+        r##"<svg width="800" height="40" style="position:absolute;left:0;top:0"><style>.used { animation: go .75s linear both; }</style>
+<defs><rect id="shape" class="used" width="40" height="40"/></defs><use href="#shape"/></svg>"##,
+        |t| t.min(750.0) / 1000.0 * 800.0,
+    ),
+    (
         "in a shadow root",
         r#"<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML =
 '<style>@keyframes go { to { transform: translateX(600px); } } b { position: absolute; left: 0; width: 40px; height: 40px; background: #000; animation: go .75s linear; }</style><b></b>';</script>"#,
@@ -142,11 +179,11 @@ addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame
   while (performance.now() < end);
 }})));
 </script></head><body>
-<div data-composition-id="main" data-duration="2" data-width="800" data-height="600">{rows}</div>
+<div data-composition-id="main" data-duration="2" data-width="800" data-height="760">{rows}</div>
 </body></html>"#
     );
     let mut target = common::write(dir, "film.html", &html);
-    (target.width, target.height) = (800, 600);
+    (target.width, target.height) = (800, 760);
     target
 }
 
@@ -220,14 +257,14 @@ async fn each_frame_of_a_film_on_a_slow_computer_is_at_its_time() {
     renderer.close_browsers().await;
 }
 
-/// Each tab but the first begins in the middle of the film.
+/// Each tab but the first begins in the middle of the film, on a slow computer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_frame_of_a_film_in_four_tabs_is_at_its_time() {
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    each_frame_is_at_its_time(&renderer, &film(dir.path(), 0), 4).await;
+    each_frame_is_at_its_time(&renderer, &film(dir.path(), BUSY_MS), 4).await;
     renderer.close_browsers().await;
 }
 
@@ -256,5 +293,70 @@ b { position: absolute; left: 0; width: 40px; height: 40px; background: #000; }
     let moved: Vec<_> = (0..20).map(|i| Some(i * 30)).collect();
     assert_eq!(of_row(0), moved);
     assert_eq!(of_row(1), [Some(0); 20]);
+    renderer.close_browsers().await;
+}
+
+/// A timeline that switches a class on midway starts a transition there. Each
+/// tab shows it alike, also one that begins while it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transition_that_a_timeline_starts_begins_at_its_frame() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut target = common::write(
+        dir.path(),
+        "film.html",
+        r#"<!doctype html><style>
+body { margin: 0; }
+b { position: absolute; left: 0; width: 40px; height: 40px; background: #000; transition: transform .8s linear; }
+b.on { transform: translateX(600px); }
+</style><div data-composition-id="main" data-duration="2"><b id="box"></b></div>
+<script>window.__timelines = { main: { duration: () => 2, pause() {}, seek(t) { box.classList.toggle('on', t >= 0.7); } } };</script>"#,
+    );
+    (target.width, target.height) = (800, 600);
+    let want: Vec<_> = (0..20_usize)
+        .map(|i| Some(i.saturating_sub(7).min(8) * 75))
+        .collect();
+    for tabs in [1, 4] {
+        let shots = shots(&renderer, &target, tabs).await;
+        let is: Vec<_> = shots.iter().map(|s| left_edge(s, 0)).collect();
+        assert_eq!(is, want, "in {tabs} tabs");
+    }
+    renderer.close_browsers().await;
+}
+
+/// Text that comes in letter by letter: a tab that begins after 300 starts
+/// and ends of animations gets there, though all of them together take longer
+/// than one step may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_that_begins_after_many_animations_gets_there() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let letters: String = (0..150)
+        .map(|k| format!(r#"<i style="animation-delay:{}ms">a</i>"#, k * 6))
+        .collect();
+    let mut target = common::write(
+        dir.path(),
+        "film.html",
+        &format!(
+            r#"<!doctype html><style>
+body {{ margin: 0; }}
+@keyframes show {{ from {{ opacity: 0; }} }}
+@keyframes go {{ to {{ transform: translateX(600px); }} }}
+i {{ animation: show .1s both; }}
+b {{ position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #000; animation: go 2s linear; }}
+</style><div data-composition-id="main" data-duration="2"><b></b><p style="margin-top:80px">{letters}</p></div>
+<script>1</script>"#
+        ),
+    );
+    (target.width, target.height) = (800, 600);
+    let quick = renderer.clone().with_step_timeout(Duration::from_secs(4));
+    let shots = shots(&quick, &target, 2).await;
+    let is: Vec<_> = shots.iter().map(|s| left_edge(s, 0)).collect();
+    let want: Vec<_> = (0..20).map(|i| Some(i * 30)).collect();
+    assert_eq!(is, want);
     renderer.close_browsers().await;
 }

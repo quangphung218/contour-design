@@ -19,6 +19,7 @@
 
 mod dialogs;
 pub mod ffmpeg;
+mod film;
 mod gate;
 pub mod hyperframes_cli;
 #[cfg(target_os = "macos")]
@@ -26,7 +27,6 @@ mod launch_services;
 mod script;
 mod warm;
 
-use chromiumoxide::cdp::browser_protocol::animation;
 use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::{
@@ -38,6 +38,7 @@ use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::error::CdpError;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use dialogs::Dialogs;
+use film::FilmClock;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use gate::{Allowed, Gate};
@@ -819,8 +820,16 @@ struct Tab {
     page: Page,
     /// Answers paused requests; `None` until the page is about to load.
     gate: Option<Gate>,
-    /// Closes the page's dialogs; `None` for a film.
-    dialogs: Option<Dialogs>,
+    /// `None` until the page is about to load.
+    watch: Option<Watch>,
+}
+
+/// What goes on in a tab from before its page loads ([`Session::watch`]).
+enum Watch {
+    /// Closes the page's dialogs.
+    #[allow(dead_code)] // held for its `Drop`
+    Still(Dialogs),
+    Film(FilmClock),
 }
 
 /// How a start through LaunchServices went ([`Session::launch_detached`]).
@@ -1263,7 +1272,7 @@ impl Session {
             tab: Tab {
                 page,
                 gate: None,
-                dialogs: None,
+                watch: None,
             },
             allowed: allowed.clone(),
             waits: Mutex::new(Waits {
@@ -1280,7 +1289,7 @@ impl Session {
         let opened = async {
             session.resize(session.width, session.height).await?;
             session.tab.gate = Some(Gate::over(&session.tab.page, allowed.clone()).await?);
-            session.tab.dialogs = session.watch(&session.tab.page).await?;
+            session.tab.watch = Some(session.watch(&session.tab.page).await?);
             session
                 .tab
                 .page
@@ -1519,7 +1528,7 @@ impl Session {
         self.size_tab(&page, width, height).await?;
         let tab = Tab {
             gate: Some(Gate::over(&page, self.allowed.clone()).await?),
-            dialogs: self.watch(&page).await?,
+            watch: Some(self.watch(&page).await?),
             page,
         };
         self.step(
@@ -1532,30 +1541,34 @@ impl Session {
 
     /// Closes the dialogs of the next page of `page`, and watches what it
     /// still has to add ([`script::watch`]), for a still export. A film is
-    /// shown frame by frame: it has no moment at which it is whole. The clock
-    /// of its CSS and Web Animations stands still from before the page loads:
-    /// on a busy computer an animation was over before the first frame, and
-    /// one with fill `none` is out of reach then (`script::frame_ready`).
-    async fn watch(&self, page: &Page) -> RenderResult<Option<Dialogs>> {
+    /// shown frame by frame: it has no moment at which it is whole. Its clock
+    /// is stopped instead ([`FilmClock`]).
+    async fn watch(&self, page: &Page) -> RenderResult<Watch> {
         if self.purpose == Purpose::Film {
-            let what = "holding the film's animations";
-            // Chrome 159 keeps the rate over a navigation without `enable`
-            // too; the protocol does not promise it.
-            self.step(what, page.execute(animation::EnableParams::default()))
-                .await?;
-            self.step(
-                what,
-                page.execute(animation::SetPlaybackRateParams::new(0.0)),
-            )
-            .await?;
-            return Ok(None);
+            return Ok(Watch::Film(FilmClock::stopped(self, page).await?));
         }
         let dialogs = Dialogs::closed_in(page).await?;
         if self.purpose == Purpose::Still {
             let watch = AddScriptToEvaluateOnNewDocumentParams::new(script::watch());
             self.step("opening the page", page.execute(watch)).await?;
         }
-        Ok(Some(dialogs))
+        Ok(Watch::Still(dialogs))
+    }
+
+    /// Shows frame `i` of the film in `tab`, on the way there from the frame
+    /// it showed last. Each stop on the way is a step of its own: a tab that
+    /// begins late in the film may make hundreds.
+    async fn show_frame(&self, tab: &Tab, i: u32, fps: u32) -> RenderResult<()> {
+        let what = format!("showing frame {}", i + 1);
+        let js = script::seek_frame(i, fps);
+        loop {
+            if let Some(Watch::Film(clock)) = &tab.watch {
+                clock.hand_over(self, &tab.page).await?;
+            }
+            if self.eval_in(&tab.page, &what, &js).await? == Value::Bool(true) {
+                return Ok(());
+            }
+        }
     }
 
     /// Whether the session's tab still has the page it began to wait on, as
@@ -2440,12 +2453,7 @@ impl CdpRenderer {
             futures_util::future::try_join_all(all.zip(segments(count, tabs)).map(
                 |(tab, run)| async move {
                     for i in run {
-                        s.eval_in(
-                            &tab.page,
-                            &format!("showing frame {}", i + 1),
-                            &script::seek_frame(f64::from(i) / f64::from(fps)),
-                        )
-                        .await?;
+                        s.show_frame(tab, i, fps).await?;
                         s.arrive(tab, Export::Film).await?;
                         let png = s.frame_shot(&tab.page).await?;
                         let path = out_dir.join(frame_file_name(i));
