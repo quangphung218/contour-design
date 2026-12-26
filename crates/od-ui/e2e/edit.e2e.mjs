@@ -4701,6 +4701,43 @@ Object.assign(CASES, {
     await kept('body > p:nth-of-type(2)', 'a late answer');
   },
 
+  /** The page loads and the element is read after a Save wrote it, before the
+   * answer of that Save comes: nothing is left to save, and the fields show
+   * what the file has. */
+  async savedread(s) {
+    await s.edit();
+    await s.pick('#link', 'a');
+    await s.view('attributes');
+    const field = s.id('manual-attributes');
+    const typed = { ...JSON.parse(await field.inputValue()), title: 'Menu' };
+    await field.fill(JSON.stringify(typed));
+    await s.all(false);
+    await s.id('manual-href').fill('menu.html');
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    await s.page.route(/\/source-edits$/, async (route) => {
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    });
+    const read = s.page.waitForResponse(async (r) => /\/source-element$/.test(r.url()) && panelRead(r.request()) && /menu\.html/.test(await r.text()));
+    await s.id('manual-save').click();
+    await read;
+    await sleep(300);
+    release();
+    await s.id('manual-saved').waitFor({ timeout: 5000 }).catch(async () => { throw new Error(`${await s.changes()} left to save`); });
+    await s.settled();
+    assert.equal(await s.changes(), 0);
+    // Changed again, the JSON holds the link that was written.
+    await s.view('attributes');
+    const now = JSON.parse(await field.inputValue());
+    assert.equal(now.href, 'menu.html');
+    await field.fill(JSON.stringify({ ...now, title: 'Our menu' }));
+    await s.id('manual-save').click();
+    await s.has('title="Our menu"');
+    await s.has('href="menu.html"');
+  },
+
   /** A text typed, a link and a size changed on one element while the page has
    * no key yet, and Save pressed: all of it is written, and nothing fails. */
   async typedload(s) {
@@ -6619,6 +6656,7 @@ Object.assign(CASES, {
     await s.settled();
     // Not in the source, nor in a picture of the page; gone with the mode.
     assert.ok(!/data-od|above|below/.test(s.file()), s.file());
+    assert.equal(await s.frame.locator('[data-od-space]:not([data-od-bridge-ui], [data-od-bridge-ui] *)').count(), 0, 'a handle that a picture of the page would hold');
     await until(async () => !!(await spaceParts(s)).top, 'the handles after a load');
     // It stops at the marks of the ruler: near to one, on it.
     const marks = await s.marks('padding-top');
@@ -6658,6 +6696,8 @@ async function cardlooks(browser, name) {
       if (!files) await s.wide();
       await s.edit();
       const whole = async (what) => {
+        // The header takes its narrow form in the frame after the cards come.
+        await s.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         wrong.push(...[...await squeezed(s.page), ...await cut(s.page)].map((w) => `${at}, ${what}: ${w}`));
         const high = (await s.id('tool-panel').boundingBox()).height;
         if (Math.round(high) !== want) wrong.push(`${at}, ${what}: ${high} px high`);

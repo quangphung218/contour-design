@@ -105,8 +105,9 @@ those tests' doc comments.
     What a Save, an Undo or a Redo works on (file, elements, values) is taken at the press (`Batch`,
     `StudioCtx::history_of`). After a wait, never ask again which file shows or which element is picked: another one may
     by then. A press that comes to nothing says so. While the strip writes a file (`Manual::writes`), a load of its
-    page waits for that answer (`Tools::restored`). So does the read of an element that would put its change in doubt
-    (`manual_inspected`): the app's own change looks like that of another. Nothing else waits.
+    page waits for that answer (`Tools::restored`). So does the read of an element with a change not answered yet
+    (`manual_inspected`): the app's own change looks like that of another, and the answer after such a read would count the
+    change again. Nothing else waits.
     - `../od-ui-studio/src/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`,
       `::another_element_keeps_the_change_typed_for_this_one`, `::an_image_lands_on_the_element_it_was_picked_for`,
       `../od-ui-model/src/manual_model.rs::drafts_know_the_element_they_were_typed_for`,
@@ -128,7 +129,7 @@ those tests' doc comments.
       `../od-server/tests/preview_tools.rs::a_refused_write_says_which_of_its_edits`,
       `../od-ui-studio/src/preview_tools.rs::a_save_takes_the_last_answer_for_its_own_styles`;
       e2e `e2e/edit.e2e.mjs` ("twins", "agent", "moved", "ownwrites", "batch", "strong", "saveleft", "savepress",
-      "undoleft", "readfirst", "htmlstyle", "htmlkeeps", "htmlnames", "typedload", "htmltext", "htmlover", "htmlflight", "sides")
+      "undoleft", "readfirst", "savedread", "htmlstyle", "htmlkeeps", "htmlnames", "typedload", "htmltext", "htmlover", "htmlflight", "sides")
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
     - `tests/prepared_turns.rs` (scan), `../od-ui-studio/src/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`
 12. A window nobody sees does no work: repeated work goes through `../od-ui-core/src/visible.rs:every`, a loop waits with

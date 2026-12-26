@@ -1553,11 +1553,13 @@ impl StudioCtx {
                 }
                 // The user may have typed that text, and its write is on its
                 // way: no script did, so it is read again after that. The
-                // same while the strip writes this file and what was typed
-                // for the element seems another's: the strip changed it.
+                // same while the strip writes this file and a change of the
+                // element is not answered yet: the source has it, the drafts
+                // do not know, and the answer would then set them back to
+                // what they were at the press.
                 let again = res
                     .as_ref()
-                    .is_ok_and(|el| el.text_by_script || (m.writes(&file) && m.doubts(el)));
+                    .is_ok_and(|el| el.text_by_script || (m.writes(&file) && m.unapplied()));
                 if waited || !again {
                     break res;
                 }
