@@ -6,18 +6,20 @@
 // images sent with the next message), the reload guard against a page that
 // names its own edit-key ids, the web-fonts notice (QA-110), and the
 // workspace recovery tip while the daemon is down, the bridge snapshot
-// through the daemon (#550). Every request leaving loopback is blocked and fails
+// through the daemon (#550), and what is on a slide of a deck while the
+// deck loads (deck-pins.mjs, Chromium and WebKit). Every request leaving loopback is blocked and fails
 // the test. Light and dark screenshots of the new screens go to
 // OD_E2E_SHOTS (default test-results/c1).
 //
 // Run through ./run.sh (builds the bundle and `od` first).
 
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { deckPins } from './deck-pins.mjs';
 import { filesOpen } from './files-open.mjs';
 import { toggleHistory } from './studio-bar.mjs';
 
@@ -1241,6 +1243,15 @@ paint();
   await onSlide('Six 3', '4 / 5');
   await stays(async () => (await pin.count()) === 0, 'no pin on Six 3 once the turn ended');
   results.deckPinFollowsAgent = 'the agent writes Six 4 first itself: its pin on slide 1 before the turn ends';
+  // The same over loads held on their way, in the desktop's engine too.
+  results.deckPins = await deckPins({ browser, BASE, prepare: (c) => c.addInitScript(filesOpen) });
+  const wk = await webkit.launch();
+  try {
+    await deckPins({ browser: wk, BASE, prepare: (c) => c.addInitScript(filesOpen) });
+  } finally {
+    await wk.close();
+  }
+  results.deckPins += ' (Chromium and WebKit)';
 
   // A draft picked on a page, that page's version before restored, then a
   // slide moved: the move reads the page on disk, where the draft's place
