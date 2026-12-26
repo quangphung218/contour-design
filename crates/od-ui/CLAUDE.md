@@ -31,7 +31,7 @@ those tests' doc comments.
   Preview: `../od-ui-studio/src/edit_preview.rs:look`; the ruler: `edit_ruler.rs`, its marks and stops in
   `../od-ui-model/src/ruler.rs`; the font menu: `edit_font.rs`. The name and the boxes around
   the element: `edit_names.rs`, the rules in `../od-ui-model/src/names.rs`; the pictures of the project: `edit_picture.rs`;
-  the page that goes up beside an open menu: `edit_menu.rs:keep_clear`.
+  the page that goes up beside an open menu: `../od-ui-studio/src/edit_menu.rs:keep_clear`.
 - Leave guard: `../od-ui-core/src/leave_guard.rs:use_leave`, `use_open_after_click`, `leave_then`, `guard_leaving`.
 - Comment drafts: `../od-ui-studio/src/preview_comments.rs:CommentDraft`; draft sessions: `../od-ui-core/src/drafts.rs`.
 

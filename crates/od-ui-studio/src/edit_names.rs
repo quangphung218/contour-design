@@ -93,11 +93,16 @@ pub(super) fn names(
             title=move || own.get().map(|o| o.full())>
             {move || own.get().map(|o| words(&o))}
         </span>
-        {move || outers.get().map(|(shown, more)| parents(ctx, shown, more))}
+        {move || outers.get().map(|(shown, more)| parents(ctx, own, shown, more))}
     }
 }
 
-fn parents(ctx: StudioCtx, shown: Vec<Outer>, more: Vec<Outer>) -> impl IntoView {
+fn parents(
+    ctx: StudioCtx,
+    own: Memo<Option<Named>>,
+    shown: Vec<Outer>,
+    more: Vec<Outer>,
+) -> impl IntoView {
     let open = RwSignal::new(false);
     let wrap = NodeRef::<Div>::new();
     let menu = NodeRef::<Div>::new();
@@ -127,6 +132,8 @@ fn parents(ctx: StudioCtx, shown: Vec<Outer>, more: Vec<Outer>) -> impl IntoView
         let hidden = hidden.into_iter().zip(classes);
         let hidden = hidden.map(|(one, class)| outer(ctx, one, true, class));
         view! {
+            // The button is on the name there, which has no tip then.
+            <div class="strip-parents-own strip-tiny" aria-hidden="true">{move || own.get().map(|o| o.full())}</div>
             {hidden.collect_view()}
             {more.into_iter().map(|one| outer(ctx, one, true, "menu-item")).collect_view()}
         }

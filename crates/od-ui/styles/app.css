@@ -2193,6 +2193,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-parents { flex: none; }
 .strip-parents-menu { min-width: 160px; max-width: 280px; max-height: 240px; overflow-y: auto; }
 .strip-parents-menu > .menu-item { flex: none; gap: 0; }
+.strip-parents-own { padding: var(--space-1) var(--space-2); color: var(--color-text-secondary); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .strip-by-ai { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .strip-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-by-ai .btn { flex: none; }
@@ -2382,7 +2383,17 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 /* Beside the open files in the smallest window: the boxes around are in the menu. */
 @container preview (max-width: 460px) {
   .strip-in, .strip-parent { display: none; }
-  .edit-strip .strip-tiny { display: inline-flex; }
+  .strip-head { padding-left: var(--space-2); }
+  .strip-head > .icon-btn, .strip-head > .strip-all { width: 24px; }
+  .strip-control { padding: 0 var(--space-2); }
+  /* The button lies on the word of the kind: there is no room beside it. */
+  .strip-name:has(> .strip-parents) { display: grid; justify-content: start; position: relative; }
+  .strip-name:has(> .strip-parents) > .strip-kind { grid-area: 1 / 1; height: 24px; align-items: center; }
+  .strip-name:has(> .strip-parents) .strip-kind > .strip-word { text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; }
+  .edit-strip .strip-name > .strip-parents { grid-area: 1 / 1; display: block; }
+  .strip-parents > .icon-btn { width: 100%; }
+  .strip-parents > .icon-btn > .ico { visibility: hidden; }
+  .edit-strip .strip-parents-own.strip-tiny { display: block; }
   .edit-strip .menu-item.strip-tiny { display: flex; }
 }
 /* A preview between two open columns: every button stays in one row. */
