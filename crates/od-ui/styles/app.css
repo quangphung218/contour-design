@@ -2404,6 +2404,8 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .edit-strip .strip-name > .strip-parents, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { grid-area: 1 / 1; display: block; }
   .strip-name:has(> .strip-parents) > .strip-cards { grid-area: 1 / 2; }
   .edit-strip .strip-cards .strip-tiny { display: inline; }
+  .strip-name:has(.strip-cards) { gap: var(--space-1); }
+  .strip-cards > .seg { min-width: 0; padding: 0 var(--space-1-5); }
   .edit-strip .strip-cards .strip-narrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .strip-parents > .icon-btn { width: 100%; }
   .strip-parents > .icon-btn > .ico { visibility: hidden; }

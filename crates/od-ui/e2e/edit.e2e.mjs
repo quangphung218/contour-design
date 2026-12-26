@@ -6267,7 +6267,10 @@ Object.assign(CASES, {
     await s.pick('h1', 'h1');
     assert.equal(await s.id('manual-cards').count(), 0, 'a title has no cards');
     await pickCard(s, 1);
-    assert.deepEqual(await s.id('manual-cards').getByRole('radio').allInnerTexts(), ['This card', 'All 3']);
+    // Beside the open files in few words, else in full.
+    assert.deepEqual(await s.id('manual-cards').getByRole('radio').allInnerTexts(), ['One', 'All 3']);
+    await s.wide();
+    await until(async () => (await s.id('manual-cards').getByRole('radio').allInnerTexts()).join() === 'This card,All 3', 'the words in full');
     assert.equal(await s.size('padding'), '16 px');
     assert.equal(await dashed(s), 0);
     await allCards(s);
