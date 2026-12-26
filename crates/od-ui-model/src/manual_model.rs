@@ -860,7 +860,7 @@ mod tests {
         book.written(Part::Picture, &typed);
         let now = el(&[("src", "new.png"), ("alt", "Tea")]);
         assert!(book.is_for(&now));
-        let typed = book.read(&typed, &now, false);
+        let typed = book.read(&typed, &now, true);
         let (next, _) = book.edit(&typed).unwrap().unwrap();
         assert_eq!(next.attributes.keys().collect::<Vec<_>>(), ["alt"]);
         assert!(!next.whole_picture);

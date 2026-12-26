@@ -1823,6 +1823,12 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     await sleep(200);
     assert.equal(await s.changes(), 0, 'the one in use counts');
     assert.equal(await srcs(), 'cup.png,cup.png');
+    // A Mac may write the letters of a file name otherwise than the page.
+    const name = 'ảnh trà.png';
+    s.addPictures(name.normalize('NFD'));
+    await s.show(page('Tea shop').replace('src="logo.png"', `src="${name.normalize('NFC')}"`));
+    await s.pick('#pic', 'img');
+    await s.picture(name.normalize('NFD')).and(s.page.locator('[aria-checked="true"]')).waitFor();
   },
 
   /** A picture chosen for a card and not saved, and an agent that writes

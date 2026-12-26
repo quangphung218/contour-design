@@ -94,7 +94,7 @@ const KEPT: &[Kept] = &[
     (
         "app/preview_tools.rs",
         "ctx.tasks",
-        "attach_annotation",
+        "attach_annotation+set_tool",
         1,
         "the Studio's task: the snapshot reads the Studio's preview and the image \
          lands in its composer; the draw layer going does not stop it",
