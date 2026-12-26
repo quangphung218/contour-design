@@ -1814,6 +1814,15 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     await s.id('manual-discard').click();
     await shows('cup.png,cup.png', 'Discard');
     assert.equal(await s.changes(), 0);
+    // "before" of the control, and the one in use pressed: no change.
+    await s.picture('mug.png').click();
+    await shows('mug.png,cup.png', 'chosen again');
+    await s.page.locator('[data-control="Picture"]').getByTestId('manual-before').click();
+    await shows('cup.png,cup.png', 'before');
+    await s.picture('cup.png').click();
+    await sleep(200);
+    assert.equal(await s.changes(), 0, 'the one in use counts');
+    assert.equal(await srcs(), 'cup.png,cup.png');
   },
 
   /** A picture chosen for a card and not saved, and an agent that writes
