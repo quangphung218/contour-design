@@ -2,9 +2,6 @@
 // preview.e2e.mjs (Chromium and WebKit). The document of the frame is held
 // on its way, so a load lasts as long as the check needs: what shows then
 // does not depend on how fast the computer is.
-//
-// `watchLoads` counts, frame by frame, how long a pin of another slide
-// shows over loads that are not held (a measure, not a check).
 
 import assert from 'node:assert/strict';
 
@@ -51,7 +48,7 @@ const initScript = () => {
 };
 const FOOT = (n) => `html > body:nth-of-type(1) > section:nth-of-type(${n}) > p:nth-of-type(1)`;
 
-/** A project with deck.html (comments on slides 3 and 4) open on slide 3,
+/** A project with deck.html (comments on slides 1, 3 and 4) open on slide 3,
  * and other.html, no deck: its comment has a slide (it was a deck once), so
  * its pin comes only once the app knows that it is none now. */
 async function open(browser, BASE, prepare) {
@@ -78,7 +75,7 @@ async function open(browser, BASE, prepare) {
   await row('deck.html').click();
   await onSlide(1, 1);
   const cid = (await (await fetch(`${at}/conversations`)).json()).conversations[0].id;
-  for (const n of [3, 4]) {
+  for (const n of [1, 3, 4]) {
     const made = await fetch(`${at}/conversations/${cid}/comments`, json({
       filePath: 'deck.html', selector: FOOT(n), text: `Foot ${n}`, note: `On ${n}`, slideIndex: n - 1, status: 'open',
       position: { x: 40, y: 200, width: 600, height: 50 },
@@ -128,6 +125,24 @@ export async function deckPins({ browser, BASE, prepare }) {
   const s = await open(browser, BASE, prepare);
   const { page, frame, row, pin, onSlide, write, hold } = s;
   const only = (n, label) => holds(async () => (await pin(n).count()) === 1 && (await page.getByTestId('comment-pin').count()) === 1, label);
+  // 0. The comment of slide 1 removed in the list: the pin of slide 3 takes
+  // its new number with the list. Looked at before the list closes, as a new
+  // size of the page draws the pins again.
+  const list = async () => {
+    const item = page.getByTestId('comments-tab');
+    if (!(await item.isVisible())) await page.getByTestId('tool-more').click();
+    await item.click();
+  };
+  const row3 = page.getByTestId('comment-item').filter({ hasText: 'On 3' });
+  await list();
+  await row3.waitFor();
+  assert.equal(await pin(3).textContent(), '2', 'the pin of slide 3 is the second of the file');
+  await page.getByTestId('comment-item').filter({ hasText: 'On 1' }).getByTestId('comment-remove').click();
+  await until(async () => (await row3.locator('.pin-number').textContent()) === '1', 'the comment of slide 3 is the first of the list');
+  await until(async () => (await pin(3).textContent()) === '1', 'its pin has the number of the list', 5000);
+  await list();
+  await page.getByTestId('comments-panel').waitFor({ state: 'detached' });
+
   // 1. Written again while slide 3 shows: its own pin stays, that of
   // slide 4 does not come.
   let load = await hold('deck.html');
@@ -264,34 +279,4 @@ export async function deckPins({ browser, BASE, prepare }) {
   assert.deepEqual(s.errors, [], 'page errors');
   await s.context.close();
   return 'over a load: the pins and the draft of the slide shown only, a draft of a lost slide kept, none before the slide is known';
-}
-
-/** For each of `times` loads: how long (ms, by animation frames) the pin of slide 4 showed over slide 3. */
-export async function watchLoads({ browser, BASE, prepare, times }) {
-  const s = await open(browser, BASE, prepare);
-  const out = [];
-  for (let n = 1; n <= times; n += 1) {
-    await s.page.evaluate(() => {
-      window.__log = { ms: 0, frames: 0, last: performance.now(), on: true };
-      const look = () => {
-        const l = window.__log;
-        const now = performance.now();
-        const el = document.querySelector('[data-testid="comment-pin"][title="On 4"]');
-        const r = el && el.getBoundingClientRect();
-        const seen = r && r.width > 0 && document.elementsFromPoint(r.x + r.width / 2, r.y + r.height / 2).includes(el);
-        if (seen) { l.frames += 1; l.ms += now - l.last; }
-        l.last = now;
-        if (l.on) requestAnimationFrame(look);
-      };
-      requestAnimationFrame(look);
-    });
-    await s.write('deck.html', DECK([1, 2, 3, 4, 5], n));
-    await until(() => s.frame.locator('title').evaluate((e, v) => e.textContent === String(v), n), `load ${n}`);
-    await s.onSlide(3, 3);
-    await sleep(600);
-    const l = await s.page.evaluate(() => { window.__log.on = false; return window.__log; });
-    out.push({ ms: Math.round(l.ms), frames: l.frames });
-  }
-  await s.context.close();
-  return out;
 }
