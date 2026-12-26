@@ -14,7 +14,6 @@ use crate::i18n::{T, t};
 use crate::manual_model as mm;
 use leptos::html::Div;
 use leptos::prelude::*;
-use od_contracts::FileKind;
 
 /// The same letters may be written in two ways (`ả` in one sign or in two): a
 /// file name on a Mac in the other one than the page.
@@ -26,9 +25,8 @@ fn same_name(a: &str, b: &str) -> bool {
 /// The pictures of the project that a browser shows, with their times.
 fn pictures(ctx: StudioCtx) -> Vec<(String, f64)> {
     ctx.files.with(|files| {
-        let shown = |f: &&od_contracts::ProjectFile| {
-            f.kind == FileKind::Image && f.mime.starts_with("image/")
-        };
+        // By the type: an SVG is a sketch among the kinds.
+        let shown = |f: &&od_contracts::ProjectFile| f.mime.starts_with("image/");
         let one = |f: &od_contracts::ProjectFile| (f.path.clone(), f.mtime);
         files.iter().filter(shown).map(one).collect()
     })
@@ -89,16 +87,34 @@ pub(super) fn picture_field(ctx: StudioCtx, el: &ElementName) -> impl IntoView +
                 on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur))
                 on:click=move |_| {
                     if !on.get_untracked() {
-                        m.src.set(url.clone());
-                        // In one step from the preview.
-                        ctx.show_pictures();
+                        ctx.choose_picture(url.clone());
+                    } else {
+                        m.preview.end();
                     }
-                    m.preview.end();
                 }>
                 <Near><img src=picture.clone() alt="" decoding="async" draggable="false"/></Near>
             </button>
         }
     };
+    // One uploaded comes at the end: the row goes there.
+    Effect::new(move |_| {
+        now.with(|_| ());
+        order.with(|_| ());
+        let on = |row: &web_sys::HtmlDivElement| row.query_selector("[aria-checked=true]");
+        if let Some(row) = row.get()
+            && let Ok(Some(on)) = on(&row)
+        {
+            let (on, all) = (
+                on.get_bounding_client_rect(),
+                row.get_bounding_client_rect(),
+            );
+            let out = on.right() < all.left() + 8.0 || on.left() > all.right() - 8.0;
+            if out {
+                #[allow(clippy::cast_possible_truncation)] // some pixels
+                row.set_scroll_left(row.scroll_left() + (on.left() - all.left()) as i32);
+            }
+        }
+    });
     // A wheel that turns one way only goes along the row.
     let wheel = move |ev: web_sys::WheelEvent| {
         if let Some(row) = row.get_untracked()

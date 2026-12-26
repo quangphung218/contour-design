@@ -122,8 +122,8 @@ fn decoded(segment: &str) -> Option<String> {
 }
 
 /// The pictures to choose from, in the order that they stay in while an element
-/// is picked: `before`, then none. New ones come first, the newest of them at
-/// the start; at first the one `now` in use is before them all.
+/// is picked: the one `now` in use, then the newest first. A new one comes after
+/// those of `before`, so that none moves away from a press.
 #[must_use]
 pub fn picture_order(
     before: Option<&[String]>,
@@ -141,10 +141,8 @@ pub fn picture_order(
     if before.is_none() {
         new.sort_by_key(|(p, _)| Some(p.as_str()) != now);
     }
-    new.into_iter()
-        .map(|(p, _)| p.clone())
-        .chain(kept)
-        .collect()
+    let new = new.into_iter().map(|(p, _)| p.clone());
+    kept.into_iter().chain(new).collect()
 }
 
 /// Encodes what a URL path segment cannot hold as is.
@@ -675,6 +673,14 @@ impl DraftBook {
             && clean.src != typed.src
             && !typed.src.is_empty()
             && !edit.attributes.contains_key("srcset");
+        if edit.whole_picture {
+            // Said here too: it reads without them from then on (`wrote`).
+            for name in ["srcset", "sizes"] {
+                if self.ident.attrs.contains_key(name) {
+                    edit.attributes.insert(name.to_owned(), None);
+                }
+            }
+        }
         Ok((!edit.attributes.is_empty()).then_some((edit, Part::Attributes)))
     }
 
@@ -734,10 +740,9 @@ pub fn version_label(edits: &[SourceEdit], step: &str, slide: Option<u32>) -> St
     let image = edits.iter().find_map(|e| {
         let src = e.attributes.get("src")?.as_deref()?;
         let name = src.rsplit('/').next().unwrap_or(src);
-        Some(tf(
-            T::VersionImage,
-            &[name.split(['?', '#']).next().unwrap_or(name)],
-        ))
+        let name = name.split(['?', '#']).next().unwrap_or(name);
+        let read = decoded(name);
+        Some(tf(T::VersionImage, &[read.as_deref().unwrap_or(name)]))
     });
     let text_only = !edits.is_empty()
         && edits.iter().all(|e| {
@@ -830,8 +835,35 @@ mod tests {
             &files(&[("a", 1.0), ("c", 9.0), ("d", 5.0)]),
             Some("c"),
         );
-        assert_eq!(then, ["d", "a", "c"]);
+        assert_eq!(then, ["a", "c", "d"]);
         assert!(picture_order(None, &[], None).is_empty());
+    }
+
+    /// A description typed and not saved, and a picture written meanwhile: it is
+    /// still the same element, which has no `srcset` any more.
+    #[test]
+    fn an_element_is_known_again_without_its_srcset() {
+        let el = |list: &[(&str, &str)]| SourceElementResponse {
+            tag: "img".into(),
+            attributes: list.iter().map(|(n, v)| attr(n, v)).collect(),
+            outer_html: format!("{list:?}"),
+            place: Some(ElementPlace::default()),
+            ..SourceElementResponse::default()
+        };
+        let mut book = DraftBook::default();
+        let was = el(&[("src", "a.png"), ("srcset", "b.png 2x"), ("alt", "Tea")]);
+        let mut typed = book.read(&Drafts::default(), &was, false);
+        typed.alt = "Green tea".into();
+        typed.src = "new.png".into();
+        let edit = book.picture(&typed).unwrap();
+        book.wrote(&edit);
+        book.written(Part::Picture, &typed);
+        let now = el(&[("src", "new.png"), ("alt", "Tea")]);
+        assert!(book.is_for(&now));
+        let typed = book.read(&typed, &now, false);
+        let (next, _) = book.edit(&typed).unwrap().unwrap();
+        assert_eq!(next.attributes.keys().collect::<Vec<_>>(), ["alt"]);
+        assert!(!next.whole_picture);
     }
 
     #[test]
@@ -853,7 +885,9 @@ mod tests {
             }
             book.edit(&typed).unwrap().unwrap().0
         };
-        assert!(edit("img", "new.png", None).whole_picture);
+        let one = edit("img", "new.png", None);
+        assert!(one.whole_picture && one.attributes["srcset"].is_none());
+        assert!(!one.attributes.contains_key("sizes"), "it has none");
         assert!(!edit("img", "", Some("{\"title\":\"x\"}")).whole_picture);
         assert!(!edit("video", "new.webm", None).whole_picture);
         // The user said which others there are.

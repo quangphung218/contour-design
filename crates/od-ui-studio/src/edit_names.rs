@@ -102,11 +102,12 @@ fn parents(ctx: StudioCtx, shown: Vec<Outer>, more: Vec<Outer>) -> impl IntoView
     let wrap = NodeRef::<Div>::new();
     let menu = NodeRef::<Div>::new();
     close_and_keep(open, wrap);
-    // A narrow strip has room for one: the second is in the menu there.
-    let second = shown.get(1).cloned();
-    let class = match (more.is_empty(), &second) {
-        (true, None) => None,
-        (true, Some(_)) => Some("menu-wrap strip-parents strip-narrow"),
+    // A narrow strip has room for one, a tiny one for none: the menu has them.
+    let hidden = shown.clone();
+    let class = match (more.is_empty(), hidden.len()) {
+        (true, 0) => None,
+        (true, 1) => Some("menu-wrap strip-parents strip-tiny"),
+        (true, _) => Some("menu-wrap strip-parents strip-narrow"),
         _ => Some("menu-wrap strip-parents"),
     };
     let within =
@@ -119,12 +120,14 @@ fn parents(ctx: StudioCtx, shown: Vec<Outer>, more: Vec<Outer>) -> impl IntoView
         };
         outer(ctx, one, false, class)
     });
-    let items = StoredValue::new((second, more));
+    let items = StoredValue::new((hidden, more));
     let list = move || {
-        let (second, more) = items.get_value();
-        let second = second.map(|one| outer(ctx, one, true, "menu-item strip-narrow"));
+        let (hidden, more) = items.get_value();
+        let classes = ["menu-item strip-tiny", "menu-item strip-narrow"];
+        let hidden = hidden.into_iter().zip(classes);
+        let hidden = hidden.map(|(one, class)| outer(ctx, one, true, class));
         view! {
-            {second}
+            {hidden.collect_view()}
             {more.into_iter().map(|one| outer(ctx, one, true, "menu-item")).collect_view()}
         }
     };

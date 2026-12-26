@@ -287,6 +287,11 @@ pub struct Manual {
     /// of them last; and those saved since, until it loads again.
     pictures: StoredValue<Vec<(ElementName, String)>>,
     saved_pictures: StoredValue<Vec<(ElementName, String)>>,
+    /// The elements with a picture chosen that the page loaded since may have
+    /// at another place: until the source says, theirs is not shown.
+    unsure_pictures: StoredValue<Vec<ElementName>>,
+    /// Counts the loads, for the answer to `unsure_pictures`.
+    picture_load: StoredValue<u32>,
     /// The elements left for the box around each: the way back down.
     below: StoredValue<Vec<ElementName>>,
     /// The picked element as the source has it, once read.
@@ -381,6 +386,8 @@ impl Manual {
             selected: RwSignal::new(None),
             pictures: StoredValue::new(Vec::new()),
             saved_pictures: StoredValue::new(Vec::new()),
+            unsure_pictures: StoredValue::new(Vec::new()),
+            picture_load: StoredValue::new(0),
             below: StoredValue::new(Vec::new()),
             element: RwSignal::new(None),
             all_open: RwSignal::new(false),
@@ -751,6 +758,17 @@ impl Manual {
         });
         out.retain(|(_, book, drafts)| book.dirty(drafts));
         out
+    }
+
+    /// The pictures chosen for elements of `file` and not saved.
+    fn chosen_pictures(self, file: &str) -> Vec<(ElementName, mm::DraftBook, String)> {
+        let typed = self.typed_for(file).into_iter();
+        let chosen = typed.filter(|(_, book, typed)| {
+            !typed.src.is_empty() && book.clean().is_some_and(|c| c.src != typed.src)
+        });
+        chosen
+            .map(|(el, book, typed)| (el, book, typed.src))
+            .collect()
     }
 
     /// What was typed for the element picked goes: the fields show the source.
@@ -1295,7 +1313,7 @@ impl StudioCtx {
         let m = self.tools.manual;
         m.pictures.set_value(Vec::new());
         m.saved_pictures.set_value(Vec::new());
-        self.show_pictures();
+        self.find_pictures();
         if let Some(sel) = m.selected.get_untracked() {
             if let Some(text) = m.found_text.get_value() {
                 // Still to be told whether it holds Find's match: ask so.
@@ -1379,17 +1397,69 @@ impl StudioCtx {
         }
     }
 
+    /// The picture `src` for the element picked, a change to save.
+    pub(super) fn choose_picture(self, src: String) {
+        let m = self.tools.manual;
+        if let Some(el) = m.selected.get_untracked() {
+            m.unsure_pictures.update_value(|u| u.retain(|e| *e != el));
+        }
+        m.src.set(src);
+        // Before the preview ends: the page goes from the one to the other.
+        self.show_pictures();
+        m.preview.end();
+    }
+
+    /// The page loaded: shows the pictures chosen on the elements that are
+    /// still where they were. An agent may have written another one there.
+    fn find_pictures(self) {
+        let m = self.tools.manual;
+        let Some(file) = self.active_untracked() else {
+            return;
+        };
+        let chosen = m.chosen_pictures(&file);
+        m.unsure_pictures
+            .set_value(chosen.iter().map(|(el, ..)| el.clone()).collect());
+        m.picture_load.update_value(|n| *n = n.wrapping_add(1));
+        let load = m.picture_load.get_value();
+        let path = format!("{}/source-element", self.base());
+        let page = Some(self.tools.page_tag());
+        let work = async move {
+            let mut there = Vec::new();
+            for (el, book, _) in chosen {
+                let req = SourceElementRequest {
+                    file: file.clone(),
+                    selector: el.to_send().to_owned(),
+                    page: page.clone(),
+                    place_only: true,
+                    ..SourceElementRequest::default()
+                };
+                let now = api::post::<_, SourceElementResponse>(&path, &req).await;
+                if now.is_ok_and(|now| book.is_for(&now)) {
+                    there.push(el);
+                }
+            }
+            there
+        };
+        self.tasks.spawn_then(work, move |there| {
+            if m.picture_load.get_value() == load {
+                m.unsure_pictures
+                    .update_value(|u| u.retain(|el| !there.contains(el)));
+                self.show_pictures();
+            }
+        });
+    }
+
     /// The page shows the pictures chosen for its elements and not saved.
     pub(super) fn show_pictures(self) {
         let m = self.tools.manual;
         let Some(file) = self.active_untracked() else {
             return;
         };
-        let chosen = |(el, book, typed): (ElementName, mm::DraftBook, mm::Drafts)| {
-            let new = book.clean().is_some_and(|c| c.src != typed.src) && !typed.src.is_empty();
-            new.then_some((el, typed.src))
-        };
-        let mut all: Vec<_> = m.typed_for(&file).into_iter().filter_map(chosen).collect();
+        let chosen = m.chosen_pictures(&file).into_iter();
+        let mut all: Vec<_> = m.unsure_pictures.with_value(|unsure| {
+            let sure = chosen.filter(|(el, ..)| !unsure.contains(el));
+            sure.map(|(el, _, src)| (el, src)).collect()
+        });
         for one in m.saved_pictures.get_value() {
             if !all.iter().any(|(el, _)| *el == one.0) {
                 all.push(one);
@@ -2177,9 +2247,11 @@ impl StudioCtx {
 /// Whether `edit` sets only what the strip has a field for: the address of a
 /// link, a picture and its description.
 fn content_only(edit: &SourceEdit) -> bool {
-    edit.attributes
-        .keys()
-        .all(|name| ["href", "src", "alt"].contains(&name.as_str()))
+    edit.attributes.keys().all(|name| match name.as_str() {
+        "href" | "src" | "alt" => true,
+        "srcset" | "sizes" => edit.whole_picture,
+        _ => false,
+    })
 }
 
 #[cfg(test)]

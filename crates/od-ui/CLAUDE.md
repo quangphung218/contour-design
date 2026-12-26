@@ -29,7 +29,9 @@ those tests' doc comments.
   `../od-ui-studio/src/manual_edit.rs:StudioCtx::manual_save`; the kinds and their controls in `../od-ui-model/src/strip.rs`;
   the colour controls in `../od-ui-studio/src/edit_colors.rs`, which colours they show in `../od-ui-model/src/page_colors.rs`.
   Preview: `../od-ui-studio/src/edit_preview.rs:look`; the ruler: `edit_ruler.rs`, its marks and stops in
-  `../od-ui-model/src/ruler.rs`; the font menu: `edit_font.rs`.
+  `../od-ui-model/src/ruler.rs`; the font menu: `edit_font.rs`. The name and the boxes around
+  the element: `edit_names.rs`, the rules in `../od-ui-model/src/names.rs`; the pictures of the project: `edit_picture.rs`;
+  the page that goes up beside an open menu: `edit_menu.rs:keep_clear`.
 - Leave guard: `../od-ui-core/src/leave_guard.rs:use_leave`, `use_open_after_click`, `leave_then`, `guard_leaving`.
 - Comment drafts: `../od-ui-studio/src/preview_comments.rs:CommentDraft`; draft sessions: `../od-ui-core/src/drafts.rs`.
 
@@ -206,6 +208,8 @@ those tests' doc comments.
     The order stays while the element is picked (`page_colors::kept_order`), and the colour it had is always shown.
     The bridge answers once the page has its style sheets (`sheetsComing`): the page is ready before they are in, and
     shows other colours and sizes then. After a second it tells what there is, and once more when the last one came.
+    The first answer then says `early`: the later one replaces its swatches and marks. The colour in use is read again
+    from an answer that is `calm`, as a pointer on the element may give it another one.
     Draw nothing to press at a place that it leaves: the swatches wait for the width of the row, "+" for the colours.
     `CSS.supports('color', 'var(--x)')` is always true: a variable is a colour only if its value there is one.
     `background-color` and `background-image` are one change (`strip::BACKGROUND`): a colour sets the image to `none`,
@@ -229,7 +233,22 @@ those tests' doc comments.
     a field the user went to meanwhile: the keys typed there would go to another one.
     The marks of a ruler stay while the element is picked (`Manual::sizes`): a press lands on the one seen.
     - `../od-ui-model/src/ruler.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("rest", "during", "fights", "slow", "rulers",
-      "clicks", "spaces", "previewflight"), `e2e/bridge.e2e.mjs` (`runPreview`)
+      "clicks", "spaces", "previewflight", "calm", "still", "fontkeys", "clear", "handle", "latecss"), `e2e/bridge.e2e.mjs` (`runPreview`)
+22. The strip names an element and the boxes around it as the page does (#696): by the first heading in it, its label, or its
+    number. These are texts of the page: they go in as text, never as HTML. A long name is cut; the word of the kind is not,
+    and `title` holds all of it. A box outlines from the first move of the pointer over its name, not as it is drawn under
+    one that stays. `Manual::below` is the way back for Alt+Down: another pick empties it.
+    - `../od-ui-model/src/names.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("names", "parents", "heads")
+23. A picture chosen is a draft of `src` (#696), and the page shows it by `od:pictures` until Save. That message holds all
+    of them: call `StudioCtx::show_pictures` where a draft of `src` changes. After a load, one shows only once the source
+    says that its element is still there (`find_pictures`): the path may name another card then. The new picture must be the
+    only one of its `<img>`: the bridge and the daemon (`SourceEdit::whole_picture`) take away the `srcset` of it and of
+    each `<source>` in its `<picture>`, by attribute. Never remove a `<source>`: the bridge counts the elements of the page.
+    The edit names the attributes that go (`DraftBook::edit`), or the element is taken for another one at the next read.
+    The pictures stay in their places while the element is picked (`manual_model::picture_order`), and load only near the view.
+    - `../od-ui-model/src/manual_model.rs::a_picture_chosen_is_the_only_one_of_its_element`, `::an_element_is_known_again_without_its_srcset`,
+      `::the_url_of_a_picture_leads_back_to_its_file`, `../od-preview/src/source_patch.rs::a_picture_set_takes_the_place_of_all_the_others`;
+      e2e `e2e/edit.e2e.mjs` ("pictures", "pictureleft", "picturemoved", "picturelist")
 
 ## Traps
 - "memory access out of bounds" with no panic is a stack overflow: a big view drawn in one call. Draw a part of it in

@@ -1816,6 +1816,49 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     assert.equal(await s.changes(), 0);
   },
 
+  /** A picture chosen for a card and not saved, and an agent that writes
+   * another card before it: the page shows it on no other card. Then one
+   * whose element is still told, after a script drew the page again. */
+  async picturemoved(s) {
+    s.addPictures('cup.png', 'mug.png');
+    const card = (n) => `<div class="card"><p>Tea ${n}</p><picture><source srcset="big${n}.webp"><img src="cup.png" alt="Cup" width="90" height="40"></picture></div>`;
+    const page = (list, after = '') => `<!doctype html><html><head><style>.card{padding:6px}</style></head><body><h1 id="title">Cards ${list.join('')}</h1><main>${list.map(card).join('')}</main>${after}</body></html>`;
+    await s.show(page([1, 2, 3]));
+    await s.wide();
+    await s.edit();
+    const seen = () => s.frame.locator('main').evaluate((m) => [...m.children].map((c) => `${c.querySelector('p').textContent.at(-1)}:${c.querySelector('img').getAttribute('src')}:${c.querySelector('source').hasAttribute('srcset')}`).join());
+    const shows = (want, why) => until(async () => (await seen()) === want || seen(), why);
+    await s.pick('main > :nth-child(2) img', 'img');
+    await s.picture('mug.png').click();
+    await shows('1:cup.png:true,2:mug.png:false,3:cup.png:true', 'on the second card');
+    await s.pick('#title', 'h1');
+    // Not next to it: the text of the page changed, and it is still that card.
+    s.write('index.html', page([1, 2, 3], '<p>Hanoi</p>'));
+    await s.frame.locator('p', { hasText: 'Hanoi' }).waitFor();
+    await s.settled();
+    await shows('1:cup.png:true,2:mug.png:false,3:cup.png:true', 'on it over a change below it');
+    // Two before it and one after: its place is another card's.
+    s.write('index.html', page([4, 1, 2, 3, 5], '<p>Hue</p>'));
+    await s.frame.locator('p', { hasText: 'Hue' }).waitFor();
+    await s.settled();
+    await sleep(300);
+    await shows('4:cup.png:true,1:cup.png:true,2:cup.png:true,3:cup.png:true,5:cup.png:true', 'on none');
+    assert.equal(await s.changes(), 1, 'the change is not lost with no word of it');
+    assert.ok(!s.file().includes('mug.png'));
+    // While a script draws the cards again, one shown on a card is no other's.
+    await s.show(page([6, 7], '<script>window.draw=()=>{const m=document.querySelector("main");m.innerHTML=m.innerHTML};draw()</script>').replace(/(Tea 7.*?alt="Cup)"/, '$1 7"'));
+    if (await s.changes()) await s.id('manual-discard').click();
+    await s.pick('main > :nth-child(2) img', 'img');
+    await s.picture('mug.png').hover();
+    await shows('6:cup.png:true,7:mug.png:false', 'a preview on a card a script drew');
+    await s.id('tool-close').hover();
+    await shows('6:cup.png:true,7:cup.png:true', 'and back');
+    await s.picture('mug.png').click();
+    await s.id('manual-save').click();
+    await s.has('<p>Tea 7</p><picture><source><img src="mug.png" alt="Cup 7"');
+    assert.ok(s.file().includes('<source srcset="big6.webp"><img src="cup.png"'), 'the first card');
+  },
+
   /** No picture, one, and 200 with names of all kinds, for a page in a folder:
    * all can be had, and those out of view are not loaded. */
   async picturelist(s) {
@@ -1848,6 +1891,20 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     await until(async () => (await s.id('manual-picture').first().locator('img').evaluate((e) => e.naturalWidth)) === 1, 'the first is drawn');
     await sleep(400);
     assert.ok(asked.size < 40, `${asked.size} pictures loaded`);
+    // The keys reach those out of view too, and one uploaded comes into view.
+    await s.id('manual-picture').first().focus();
+    await s.page.keyboard.press('End');
+    await until(async () => (await s.id('manual-picture').last().locator('img').evaluate((e) => e.naturalWidth).catch(() => 0)) === 1, 'the last is drawn');
+    await s.page.keyboard.press('Escape');
+    await s.id('manual-image-input').setInputFiles({ name: 'mark.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>') });
+    await s.has('mark.svg"', 'pages/x.html');
+    const own = s.picture('assets/mark.svg').and(s.page.locator('[aria-checked="true"]'));
+    await own.waitFor();
+    await until(async () => {
+      const [at, row] = [await own.boundingBox(), await s.id('manual-pictures').boundingBox()];
+      return (at.x >= row.x - 1 && at.x < row.x + row.width - 8) || JSON.stringify([at, row]);
+    }, 'the one uploaded in view');
+    await s.settled();
     const last = s.picture('assets/ấm trà số 1 (đen) 50%.png');
     await last.click();
     const url = `../assets/${encodeURIComponent('ấm trà số 1 (đen) 50%.png').replaceAll('(', '%28').replaceAll(')', '%29')}`;
@@ -5965,7 +6022,7 @@ const squeezedNow = () => {
   const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
   const say = (el, what) => out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 30)}" ${what}`);
   const words = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r; };
-  for (const el of document.querySelectorAll('.strip-kind, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
+  for (const el of document.querySelectorAll('.strip-kind .strip-word, .strip-parent .strip-word, .strip-in, .strip-other-words, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
     if (!shown(el)) continue;
     if (el.matches('.warn')) continue; // its words are for a screen reader where there is no room
     if (el.matches('.strip-mobile') && shown(el.querySelector('.ico'))) continue; // so are these, when its icon shows
@@ -6048,6 +6105,62 @@ async function tight(browser, name) {
   await config({ locale: 'en' });
 }
 
+/** The names at the start of the strip, long ones, with Save and Discard beside
+ * them, and the pictures: in the languages with the longest words. */
+async function heads(browser, name) {
+  const wrong = [];
+  const long = 'Fresh green tea from the hills of the north, picked by hand in the early morning';
+  const page = `<!doctype html><html><head><style>body{font:18px system-ui;margin:0}section{padding:20px 40px}.card{padding:16px;border:1px solid #ccc}.in{padding:9px}</style></head><body>
+<section id="part"><h1 id="title">${long}</h1><div class="card" id="card"><h3>${long}</h3><div class="in"><p id="leaf">Leaf.</p><img id="pic" src="logo.png" alt="Logo" width="60" height="40"></div></div></section></body></html>`;
+  for (const [locale, colorScheme] of (process.env.OD_EDIT_LOCALES || 'de,fr,ru,hu,vi,en').split(',').map((l) => [l, l === 'en' ? 'dark' : 'light'])) {
+    await config({ locale });
+    for (const [width, height, files] of [[1360, 860, false], [900, 600, false], [900, 600, true]]) {
+      const s = await studio(browser, { width, height, colorScheme });
+      const at = `${name} ${locale} ${width}x${height}${files ? ' beside the files' : ''}`;
+      s.addPictures('logo.png', 'a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png');
+      s.write('index.html', page);
+      await s.frame.locator('#leaf').waitFor();
+      await s.settled();
+      if (!files) await s.wide();
+      await s.edit();
+      for (const [selector, tag, press] of [['#leaf', 'p'], ['#pic', 'img'], ['#card', 'div', { position: { x: 3, y: 3 } }], ['#part', 'section', { position: { x: 3, y: 3 } }]]) {
+        await s.frame.locator(selector).click(press);
+        await s.picked(tag);
+        await s.id('manual-controls').waitFor();
+        await until(async () => (await s.id('manual-parent').count()) > 0 || tag === 'section', 'its boxes');
+        const look = async (state) => {
+          wrong.push(...[...await squeezed(s.page), ...await cut(s.page)].map((w) => `${at} ${selector}, ${state}: ${w}`));
+          const high = Math.round((await s.id('tool-panel').boundingBox()).height);
+          if (high !== (width === 900 ? 199 : 134)) wrong.push(`${at} ${selector}, ${state}: ${high} px high`);
+          await s.page.screenshot({ path: `${OUT}edit-names-${name}-${locale}-${colorScheme}-${width}${files ? '-files' : ''}-${tag}-${state}.png` });
+        };
+        await look('as it is');
+        // Cut on the screen, whole for the pointer and a screen reader.
+        const full = await s.page.locator('.strip-kind, .strip-parent').evaluateAll((l) => l.filter((e) => e.offsetWidth).map((e) => [e.title, e.textContent]));
+        for (const [title, text] of full) assert.equal(title, text, `${at}: a name cut with no way to read it`);
+        if (!files) assert.ok(full.some(([title]) => title.endsWith(long)), `${at}: ${JSON.stringify(full)}`);
+        if (files && selector === '#leaf') {
+          // No room for them in the row: each is in the menu.
+          await s.id('manual-parents').click();
+          const menu = await s.id('manual-other-parent').evaluateAll((l) => l.filter((e) => e.offsetWidth).map((e) => e.title));
+          assert.deepEqual(menu.filter((t) => t.endsWith(long)).length, 2, `${at}: ${menu}`);
+          assert.deepEqual(await cut(s.page, '[data-testid="manual-parents-menu"]'), [], `${at}: its menu`);
+          await s.page.keyboard.press('Escape');
+        }
+        if (tag !== 'img') {
+          await s.id('manual-more-background-color').or(s.id('manual-more-color')).first().waitFor();
+          await s.style('letter-spacing', '1px');
+          await until(async () => (await s.changes()) > 0, 'a change');
+          await look('changed');
+        }
+      }
+      await s.context.close();
+    }
+  }
+  assert.deepEqual(wrong, [], 'not whole');
+  await config({ locale: 'en' });
+}
+
 /** The panel at the default and the smallest window, in both languages. */
 async function looks(browser, name) {
   await tight(browser, name);
@@ -6087,7 +6200,7 @@ async function looks(browser, name) {
 }
 
 /** The cases that open their own studio, one engine after the other. */
-const ALONE = { small, strip, counted, made, looks };
+const ALONE = { small, strip, counted, made, looks, heads };
 /** `OD_EDIT_ONLY`: the cases to run, by name; none asked for, all of them. */
 const only = ONLY?.split(',').map((n) => n.trim()).filter(Boolean) ?? [];
 const wanted = (label) => !only.length || only.includes(label);

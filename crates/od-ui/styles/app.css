@@ -2210,7 +2210,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-saved .ico { width: var(--icon-sm); height: var(--icon-sm); }
 .strip-sized { display: inline-grid; justify-items: center; }
 .strip-sized > span { grid-area: 1 / 1; }
-.edit-strip .strip-narrow { display: none; }
+.edit-strip .strip-narrow, .edit-strip .strip-tiny { display: none; }
 .strip-body { flex: none; display: flex; flex-direction: column; min-height: calc(var(--strip-height) - 43px); }
 .strip-main { box-sizing: border-box; flex: none; height: calc(var(--strip-height) - 43px); }
 .strip-main.away { display: none; }
@@ -2378,6 +2378,12 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .edit-strip.all .strip-main { display: none; }
   .edit-strip.all .strip-all-panel { height: max(156px, var(--strip-all-height)); border-top: 0; }
   .strip-all-scroll { padding: var(--space-2) var(--space-3); }
+}
+/* Beside the open files in the smallest window: the boxes around are in the menu. */
+@container preview (max-width: 460px) {
+  .strip-in, .strip-parent { display: none; }
+  .edit-strip .strip-tiny { display: inline-flex; }
+  .edit-strip .menu-item.strip-tiny { display: flex; }
 }
 /* A preview between two open columns: every button stays in one row. */
 @container preview (max-width: 440px) {
