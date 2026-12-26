@@ -2796,8 +2796,12 @@ fn PreviewPane(ctx: StudioCtx, strip_docks: Memo<bool>) -> impl IntoView {
     });
     // A load that reports no deck (the file is a page now) forgets it. The
     // bridge posts `od:deck-ready` on the frame's own load, so its message
-    // can land just after the frame's `load` event: give it a moment.
+    // can land just after the frame's `load` event: give it a moment. A
+    // still page (`still_url`) has no scripts, so it says nothing of the file.
     let forget_deck = move |_| {
+        if still.get_untracked() {
+            return;
+        }
         let loaded = src.get_untracked();
         tasks.spawn(async move {
             gloo_timers::future::TimeoutFuture::new(DECK_READY_WITHIN_MS).await;

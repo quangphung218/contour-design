@@ -36,9 +36,24 @@ addEventListener('keydown', function (e) {
 });
 </script></body></html>`;
 const PAGE = '<!doctype html><html><head><meta charset="utf-8"></head><body><h1 id="plain">No deck now</h1><p>One text.</p></body></html>';
+// Before the app: the window's visibility in the test's hands (idle.e2e.mjs),
+// and while `__quick` is set, no wait for the still page (30 s,
+// `STILL_AFTER`) nor for a load to say it is a deck (1 s,
+// `DECK_READY_WITHIN_MS`).
+const initScript = () => {
+  if (window !== window.top) return;
+  let hidden = false;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  window.__hide = (h) => { hidden = h; document.dispatchEvent(new Event('visibilitychange')); };
+  const own = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => own.call(window, fn, window.__quick && (ms === 30_000 || ms === 1000) ? 0 : ms, ...rest);
+};
 const FOOT = (n) => `html > body:nth-of-type(1) > section:nth-of-type(${n}) > p:nth-of-type(1)`;
 
-/** A project with deck.html (comments on slides 3 and 4) open on slide 3. */
+/** A project with deck.html (comments on slides 3 and 4) open on slide 3,
+ * and other.html, no deck: its comment has a slide (it was a deck once), so
+ * its pin comes only once the app knows that it is none now. */
 async function open(browser, BASE, prepare) {
   const pid = (await (await fetch(`${BASE}/api/projects`, json({ name: 'Deck pins' }))).json()).project.id;
   const at = `${BASE}/api/projects/${pid}`;
@@ -46,6 +61,7 @@ async function open(browser, BASE, prepare) {
   await write('deck.html', DECK([1, 2, 3, 4, 5]));
   await write('other.html', PAGE.replace('id="plain"', 'id="other"'));
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(initScript);
   if (prepare) await prepare(context);
   const page = await context.newPage();
   const errors = [];
@@ -69,6 +85,11 @@ async function open(browser, BASE, prepare) {
     }));
     assert.ok(made.ok, `the comment on slide ${n}: ${made.status}`);
   }
+  const made = await fetch(`${at}/conversations/${cid}/comments`, json({
+    filePath: 'other.html', selector: '#other', text: 'No deck now', note: 'On other', slideIndex: 2, status: 'open',
+    position: { x: 40, y: 200, width: 600, height: 50 },
+  }));
+  assert.ok(made.ok, `the comment on other.html: ${made.status}`);
   await page.reload();
   await row('deck.html').click();
   await onSlide(1, 1);
@@ -153,25 +174,76 @@ export async function deckPins({ browser, BASE, prepare }) {
   await holds(same, 'and after it');
   await page.getByTestId('comment-mode').click();
 
-  // 4. Another file and back: the deck comes back on slide 3, and has its
-  // pin alone all the way. A project just opened: nobody knows the slide
-  // until the deck loaded, so the pins wait.
+  // 4. Another file, until the app knows it is no deck, and back: nobody
+  // knows the slide until the deck loaded. Its pins wait, and so do the
+  // draft of slide 4 and the box over slide 3 that says where it is.
   await write('deck.html', DECK([1, 2, 3, 4, 5], 5));
   await onSlide(3, 3);
+  await page.getByTestId('comment-mode').click();
+  const elsewhere = page.getByTestId('comment-elsewhere');
+  await until(async () => {
+    await frame.locator('.slide.active h1').click({ timeout: 2000 });
+    return (await elsewhere.count()) === 1;
+  }, 'the box over slide 3 says the draft is on slide 4');
   await row('other.html').click();
-  await frame.locator('#other').waitFor();
+  await pin('other').waitFor();
   load = await hold('deck.html');
   await row('deck.html').click();
   await load.hit();
-  await only(3, 'back from another file: the pin of slide 3 alone');
+  await holds(async () => (await page.getByTestId('comment-pin').count()) === 0, 'back from another file: no pin before the slide is known');
+  await holds(async () => (await drafts.count()) === 0, 'back from another file: no draft of slide 4 before the slide is known');
+  await holds(async () => (await elsewhere.count()) === 0, 'back from another file: no box of a draft elsewhere before the slide is known');
   await load.release();
   await onSlide(3, 3);
+  await only(3, 'back on slide 3: its own pin alone');
+  await elsewhere.waitFor();
+
+  // 5. Renamed with a draft on slide 3: still the deck on slide 3, so its
+  // pin and its draft stay while it loads by its new name.
+  await page.getByTestId('comment-elsewhere-discard').click();
+  await drafts.waitFor();
+  const rename = async (from, to) => {
+    await row(from).hover();
+    await page.locator('.file-row', { has: row(from) }).getByTestId('row-menu').click();
+    await page.getByTestId('row-rename').click();
+    await page.getByTestId('file-dialog-name').fill(to);
+    await page.getByTestId('file-dialog-confirm').click();
+  };
+  load = await hold('talk.html');
+  await rename('deck.html', 'talk.html');
+  await load.hit();
+  await pin(3).waitFor();
+  await only(3, 'renamed: the pin of slide 3 stays while it loads');
+  await holds(async () => (await drafts.count()) === 1, 'renamed: the draft of slide 3 stays while it loads');
+  await load.release();
+  await onSlide(3, 3);
+  await rename('talk.html', 'deck.html');
+  await row('deck.html').waitFor();
+  await onSlide(3, 3);
+  await page.getByTestId('comment-mode').click();
+
+  // 6. Written while the window is hidden: the page shown then has no
+  // scripts (`still=1`) and says nothing, which does not make it no deck.
+  await page.evaluate(() => { window.__quick = true; window.__hide(true); });
+  const src = () => page.getByTestId('preview').getAttribute('src');
+  await until(async () => /still=1/.test(await src()), 'the still page of a hidden window');
+  await write('deck.html', DECK([1, 2, 3, 4, 5], 6));
+  await until(async () => /still=1/.test(await src()) && (await frame.locator('title').textContent({ timeout: 500 })) === '6', 'the still page written again');
+  await sleep(300); // its `load`, and the wait after it (none now), are over
+  load = await hold('deck.html');
+  await page.evaluate(() => { window.__quick = false; window.__hide(false); });
+  await load.hit();
+  await only(3, 'shown again after a write while hidden: the pin of slide 3 alone');
+  await load.release();
+  await onSlide(3, 3);
+
+  // 7. A project just opened: the same.
   load = await hold('deck.html');
   const read = page.waitForResponse((r) => /\/conversations\/[^/]+\/comments$/.test(new URL(r.url()).pathname));
   await page.reload();
   await row('deck.html').click();
   await load.hit();
-  assert.equal((await (await read).json()).comments.length, 2, 'the comments are read');
+  assert.equal((await (await read).json()).comments.length, 3, 'the comments are read');
   await holds(async () => (await page.getByTestId('comment-pin').count()) === 0, 'no pin before the deck says which slide shows');
   await load.release();
   await onSlide(1, 1);
@@ -179,7 +251,7 @@ export async function deckPins({ browser, BASE, prepare }) {
   await onSlide(3, 3);
   await only(3, 'slide 3 again: its own pin alone');
 
-  // 5. The file is a page now, no deck: every comment shows (its element
+  // 8. The file is a page now, no deck: every comment shows (its element
   // gone or not), and stays over the next load.
   await write('deck.html', PAGE);
   await frame.locator('#plain').waitFor();

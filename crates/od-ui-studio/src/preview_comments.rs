@@ -746,7 +746,9 @@ fn add_comment(
 #[component]
 pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
     let open_pin = RwSignal::new(None::<String>);
-    let pins = move || {
+    // A memo: what a load turns out to be (`deck_known`) runs this again
+    // with the same pins, and the effect below would post for nothing.
+    let pins = Memo::new(move |_| {
         let file = ctx.active();
         // Not `deck.active`: a reload of the deck goes through slide 0.
         let slide = ctx.shown_slide();
@@ -759,7 +761,7 @@ pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
                 .cloned()
                 .collect::<Vec<_>>()
         })
-    };
+    });
     // The shown file's draft element: located with the pins, to show its
     // box there again, or say it is gone, when the file shows again.
     let draft_at = Memo::new(move |_| {
@@ -770,10 +772,14 @@ pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
         Some((draft_locate_id(&file, &selector), selector))
     });
     // Ask the frame where these elements are now; it keeps answering on
-    // scroll and resize, and a new document (`od:ready`) asks again.
+    // scroll and resize, and a new document (`od:ready`) asks again. So does
+    // each report of a deck: a reload goes to its slide in steps. Never ask
+    // without such a reason: the bridge ends a preview of the Edit strip at
+    // any message (`KEEPS_PREVIEW`), and the colour hovered would go.
     Effect::new(move |_| {
         ctx.frame_ready.track();
-        let shown = pins();
+        ctx.deck.track();
+        let shown = pins.get();
         let draft = draft_at.get();
         bridge::post_main(&pb::locate(
             shown
@@ -818,7 +824,7 @@ pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
         <div class="comment-layer" aria-live="polite">
             {move || {
                 let rects = ctx.pin_rects.get();
-                pins()
+                pins.get()
                     .into_iter()
                     .filter_map(|c| {
                         let number = ctx.comments.with_untracked(|l| crate::comment_board::number(l, &c));
