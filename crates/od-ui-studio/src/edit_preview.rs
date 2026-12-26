@@ -24,6 +24,9 @@ use wasm_bindgen::JsCast;
 /// passes over the colours changes nothing.
 const REST: Duration = Duration::from_millis(80);
 
+/// In place of a style: the picture of an `<img>`.
+pub(super) const PICTURE: &str = "src";
+
 /// Styles to show: each property and its value.
 pub(super) type Styles = Vec<(&'static str, String)>;
 
@@ -121,7 +124,8 @@ impl StudioCtx {
         let picked = m.selected.with_untracked(|s| s.as_ref() == Some(el));
         let editing = self.tools.tool.get_untracked() == Some(Tool::Edit)
             && untrack(|| !self.tools.typing_now());
-        let known = styles.iter().all(|(prop, value)| css_takes(prop, value));
+        let known = |(prop, value): &(&str, String)| *prop == PICTURE || css_takes(prop, value);
+        let known = styles.iter().all(known);
         if let Some(shown) = shown.filter(|_| picked && editing && known && !styles.is_empty()) {
             bridge::post_main(&pb::preview_set(&shown.el, styles));
             m.preview.on.set_value(true);

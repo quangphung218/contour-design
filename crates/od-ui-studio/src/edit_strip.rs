@@ -12,6 +12,7 @@ use super::bridge;
 use super::edit_colors::{self, color_field, has_image};
 use super::edit_font::font_field;
 use super::edit_names;
+use super::edit_picture;
 use super::edit_preview::{Look, guard_preview, look, value_styles};
 use super::edit_ruler::{reading, ruler, size_words};
 use super::focus::{focus_while_open, roving};
@@ -95,7 +96,11 @@ fn what_now(ctx: StudioCtx, before: Option<&What>) -> What {
         };
         let kind = was.unwrap_or_else(|| ElementKind::of(&tag, i.text_only || text_only, &i.facts));
         What::Element(Picked {
-            controls: kind.controls(i.facts.paints, tag == "a"),
+            // A `<picture>` has no `src`: the `<img>` in it does.
+            controls: match tag.as_str() {
+                "picture" => ElementKind::Video.controls(false, false),
+                _ => kind.controls(i.facts.paints, tag == "a"),
+            },
             el,
             tag,
             kind,
@@ -114,6 +119,13 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
     focus_while_open(node, |_| None);
     edit_colors::read_design(ctx);
     guard_preview(ctx);
+    Effect::new(move |_| {
+        m.track_drafts();
+        m.selected.track();
+        m.doubt.track();
+        ctx.show_pictures();
+    });
+    on_cleanup(move || ctx.hide_pictures());
     let what = Memo::new(move |before| what_now(ctx, before));
     let typing = Memo::new(move |_| tools.typing_now());
     // The controls come in a turn of their own, before the next paint. After a
@@ -845,7 +857,7 @@ fn control(ctx: StudioCtx, el: &ElementName, c: Control, all: &[Control]) -> Any
         Control::Description => {
             attribute_field(ctx.tools.manual.alt, label, "manual-alt").into_any()
         }
-        Control::Picture => picture_field(ctx).into_any(),
+        Control::Picture => edit_picture::picture_field(ctx, el).into_any(),
         _ => {
             let now = reading(ctx, el, props[0]);
             size = Some(size_words(props[0], now));
@@ -946,27 +958,6 @@ fn attribute_field(value: RwSignal<String>, label: T, testid: &'static str) -> i
     view! {
         <input class="input small" data-testid=testid aria-label=t(label) autocomplete="off" prop:value=move || value.get()
             on:input=live(move |ev| value.set(event_target_value(&ev)))/>
-    }
-}
-
-fn picture_field(ctx: StudioCtx) -> impl IntoView {
-    let m = ctx.tools.manual;
-    let upload = NodeRef::<leptos::html::Input>::new();
-    let picked = move |_| {
-        let Some(input) = upload.get() else { return };
-        let file = input.files().and_then(|l| l.get(0));
-        input.set_value("");
-        if let Some(f) = file {
-            ctx.manual_upload(f);
-        }
-    };
-    view! {
-        {attribute_field(m.src, T::ElPicture, "manual-src")}
-        <input type="file" accept="image/*" hidden node_ref=upload data-testid="manual-image-input" on:change=live(picked)/>
-        <button class="btn small" data-testid="manual-upload" disabled=move || m.busy.get()
-            on:click=move |_| { if let Some(i) = upload.get() { i.click(); } }>
-            {icon(Glyph::Upload)}{t(T::EditOtherPicture)}
-        </button>
     }
 }
 

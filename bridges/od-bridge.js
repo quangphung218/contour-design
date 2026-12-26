@@ -3988,6 +3988,78 @@
     return false;
   }
 
+  // Shows the picture `src` in the `<img>` `el`, and none of those that a
+  // browser takes before it: of its `srcset`, and of the `<source>`s before it
+  // in its `<picture>`. What it changed, for `hidePicture`.
+  function showPicture(el, src) {
+    var done = [];
+    var put = function (one, name, value) {
+      done.push({ el: one, name: name, was: one.getAttribute(name), now: value });
+      touch(one, name, function () {
+        if (value === null) one.removeAttribute(name);
+        else one.setAttribute(name, value);
+      });
+    };
+    var drop = function (one) {
+      ['srcset', 'sizes'].forEach(function (name) { if (one.hasAttribute(name)) put(one, name, null); });
+    };
+    if (el.parentElement && el.parentElement.localName === 'picture') {
+      for (var o = el.previousElementSibling; o; o = o.previousElementSibling) if (o.localName === 'source') drop(o);
+    }
+    drop(el);
+    put(el, 'src', src);
+    return done;
+  }
+
+  // What a script of the page changed since stays.
+  function hidePicture(done) {
+    done.slice().reverse().forEach(function (d) {
+      if (d.el.getAttribute(d.name) !== d.now) return;
+      touch(d.el, d.name, function () {
+        if (d.was === null) d.el.removeAttribute(d.name);
+        else d.el.setAttribute(d.name, d.was);
+      });
+    });
+  }
+
+  // The pictures chosen and not saved, by the key of their element:
+  // { el, src, done }. The host tells all of them each time.
+  var pictures = Object.create(null);
+  function holdPictures(items) {
+    var next = Object.create(null);
+    items.forEach(function (i) { if (i && typeof i.src === 'string') next[keyIn(i)] = i; });
+    Object.keys(pictures).forEach(function (key) {
+      var p = pictures[key];
+      if (next[key] && next[key].src === p.src && p.el.isConnected) return;
+      hidePicture(p.done);
+      delete pictures[key];
+    });
+    Object.keys(next).forEach(function (key) {
+      var el = pictures[key] ? null : findEdited(String(next[key].selector || ''));
+      if (el && el.localName === 'img') pictures[key] = { el: el, src: next[key].src, done: showPicture(el, next[key].src) };
+    });
+    redrawOutlines();
+  }
+
+  function previewPicture(el, selector, src) {
+    clearPreview();
+    if (el.localName !== 'img') return;
+    var p = preview = {
+      el: el, selector: selector, prop: 'src', top: el.getBoundingClientRect().top,
+      x: window.scrollX, y: window.scrollY, scrolled: window.scrollY, picture: null
+    };
+    p.picture = showPicture(el, src);
+    // Its size is known once it is here.
+    p.placed = function () {
+      if (preview !== p) return;
+      keepPlace(el, p.top);
+      p.scrolled = window.scrollY;
+      redrawOutlines();
+    };
+    el.addEventListener('load', p.placed, { once: true });
+    p.placed();
+  }
+
   function setPreview(selector, styles) {
     var el = findEdited(selector);
     styles = (Array.isArray(styles) ? styles : []).filter(function (s) { return s && PROP_RE.test(String(s.prop)); });
@@ -3995,6 +4067,10 @@
     // Slow twice in a row: no more of them until the page loads again.
     if (!el || !prop || editing || slowPreviews[prop] >= 2) {
       clearPreview();
+      return;
+    }
+    if (prop === 'src') {
+      previewPicture(el, selector, String(styles[0].value));
       return;
     }
     if (preview && (preview.el !== el || preview.prop !== prop || el.getAttribute('style') !== preview.set)) clearPreview();
@@ -4024,6 +4100,12 @@
     var p = preview;
     if (!p) return;
     preview = null;
+    if (p.picture) {
+      p.el.removeEventListener('load', p.placed);
+      hidePicture(p.picture);
+      previewOver(p);
+      return;
+    }
     var el = p.el;
     if (!el.isConnected) {
       // A script made it again, with the preview in its HTML.
@@ -4058,6 +4140,10 @@
       // A page may forbid the attribute (its CSP), but not the property.
       if (p.was && !el.style.length) el.style.cssText = p.was;
     });
+    previewOver(p);
+  }
+
+  function previewOver(p) {
     if (window.scrollY === p.scrolled && p.scrolled !== p.y) window.scrollTo({ left: p.x, top: p.y, behavior: 'instant' });
     redrawOutlines();
     afterPreview.splice(0).forEach(function (read) { later(function () { whenPlain(read); }); });
@@ -4774,6 +4860,9 @@
         break;
       case 'od:preview-clear':
         clearPreview();
+        break;
+      case 'od:pictures':
+        holdPictures(Array.isArray(data.items) ? data.items.slice(0, MAX_LOCATE) : []);
         break;
       case 'od:outline':
         hovered = null;

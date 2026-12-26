@@ -1283,6 +1283,7 @@ impl Stepped {
             expect_text,
             expect_tag: _,
             expect_place: _,
+            whole_picture: _,
         } = edit;
         if *remove || outer_html.is_some() {
             return Self::Told;
@@ -1928,7 +1929,7 @@ impl StudioCtx {
                         .inspected
                         .with_untracked(|was| was.as_ref().is_some_and(|w| same_inspected(w, i)));
                     if !unchanged {
-                        tools.inspected.set(Some(i.clone()));
+                        tools.inspected.set(Some((**i).clone()));
                     }
                     tools.answered(|o| {
                         let same = o.el == i.el && i.overrides.get(&o.prop) == Some(&o.value);

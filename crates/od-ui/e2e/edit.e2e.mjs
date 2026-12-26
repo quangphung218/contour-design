@@ -47,9 +47,9 @@
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 
 const BIN = process.env.OD_E2E_BIN;
@@ -418,6 +418,18 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
         return value !== null;
       }, `the ${prop} of ${selector}`);
       return value;
+    },
+    /** A picture of the project in the strip. */
+    picture: (path) => id('manual-picture').and(page.locator(`[data-path="${path}"]`)),
+    /** Pictures put in the project, the first the newest. */
+    addPictures: (...paths) => {
+      for (const [i, path] of paths.entries()) {
+        const to = join(data, 'projects', project.id, path);
+        mkdirSync(dirname(to), { recursive: true });
+        writeFileSync(to, PNG);
+        const at = Date.now() / 1000 - 60 - i * 10;
+        utimesSync(to, at, at);
+      }
     },
     versions: async () => (await (await fetch(`${base}/files/index.html/versions`)).json()).versions,
     /** `retype`, once the host read where the element is in the source: an
@@ -1676,6 +1688,176 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     }
   },
 
+  /** Another picture in three clicks, on a landing page and a deck: no typing,
+   * no scroll, no dialog. It is the one that shows, in the preview and after
+   * Save, whatever else the page names for that place. */
+  async pictures(s) {
+    s.addPictures('logo.png', 'assets/ảnh trà 1.png', 'mug.png');
+    const img = '<picture><source srcset="big.webp" sizes="100vw"><img id="pic" src="logo.png" srcset="logo.png 1x, big.png 2x" sizes="100vw" alt="Logo" width="90" height="60"></picture><p id="after">After it.</p>';
+    const landing = LANDING.replace('</section>\n</body>', `${img}</section>\n</body>`);
+    const deck = SLIDES.replace('<h2>Part</h2>', img);
+    await s.wide();
+    await s.edit();
+    const now = () => s.frame.locator('#pic').evaluate((e) => ({ src: e.getAttribute('src'), shows: decodeURIComponent(new URL(e.currentSrc).pathname.split('/').pop()), width: e.naturalWidth, others: document.querySelectorAll('[srcset]').length }));
+    for (const [name, page, path, url] of [
+      ['index.html', landing, 'assets/ảnh trà 1.png', `assets/${encodeURIComponent('ảnh trà 1.png')}`],
+      ['deck.html', deck, 'mug.png', 'mug.png'],
+    ]) {
+      await s.show(page, name);
+      await s.wide();
+      const strip = () => s.id('manual-edit-panel').evaluate((e) => e.getBoundingClientRect().height);
+      const place = () => s.frame.locator('#pic').evaluate((e) => e.getBoundingClientRect().top);
+      await s.frame.locator('#pic').click(); // 1
+      await s.picked('img');
+      await s.picture('logo.png').and(s.page.locator('[aria-checked="true"]')).waitFor();
+      const [high, top, before, wrote] = [await strip(), await place(), s.file(name), s.writes.length];
+      const button = await s.picture(path).boundingBox();
+      const row = await s.id('manual-pictures').boundingBox();
+      assert.ok(button.x + button.width <= row.x + row.width, `${path} is out of the row`);
+      // The pointer rests on it: it shows, and is no change.
+      await s.picture(path).hover();
+      await until(async () => (await now()).src === url || now(), 'the preview');
+      await until(async () => (await now()).width === 1 || now(), 'the picture shows');
+      assert.deepEqual(await now(), { src: url, shows: path.split('/').pop(), width: 1, others: 0 }, 'another one of the page shows');
+      assert.deepEqual([await strip(), await place(), await s.changes(), s.writes.length], [high, top, 0, wrote], 'a preview changed something');
+      await s.id('tool-close').hover();
+      await until(async () => (await now()).others === 2 || now(), 'the page back');
+      assert.equal((await now()).src, 'logo.png');
+      await s.picture(path).click(); // 2
+      await until(async () => (await s.changes()) === 1 || s.changes(), 'one change');
+      await s.id('tool-close').hover();
+      await sleep(150);
+      assert.equal((await now()).src, url, 'the one chosen went with the preview');
+      assert.equal(s.file(name), before, 'written before Save');
+      await s.id('manual-save').click(); // 3
+      const want = page.replace('<source srcset="big.webp" sizes="100vw">', '<source>')
+        .replace('src="logo.png" srcset="logo.png 1x, big.png 2x" sizes="100vw"', `src="${url}"`);
+      await until(async () => s.file(name) === want || s.file(name), 'the source');
+      assert.equal((await now()).src, url, 'the old one shows until the page loads again');
+      await s.settled();
+      await until(async () => (await now()).width === 1 || now(), 'it shows after Save');
+      assert.equal((await now()).shows, path.split('/').pop());
+      // Undo gives all of it back.
+      await s.id('manual-undo').click();
+      await until(async () => s.file(name) === page || s.file(name), 'the source of before');
+      await s.settled();
+      await until(async () => (await now()).others === 2 || now(), 'the page of before');
+      assert.equal((await now()).src, 'logo.png');
+    }
+  },
+
+  /** By the keyboard, and what puts a picture not chosen, or not saved, away:
+   * it never stays on another element, in another file or after Edit. */
+  async pictureleft(s) {
+    s.addPictures('logo.png', 'mug.png', 'cup.png');
+    const page = (h = 'Tea house') => LANDING.replace('Tea house', h).replace('</section>\n</body>', '<img id="pic" src="logo.png" alt="Logo" width="90" height="60"><img id="two" src="cup.png" alt="Cup" width="90" height="60"></section>\n</body>');
+    await s.show(page());
+    await s.wide();
+    await s.edit();
+    const srcs = () => s.frame.locator('#pic').evaluate(() => [...document.querySelectorAll('img')].map((e) => e.getAttribute('src')).join());
+    const shows = (want, why) => until(async () => (await srcs()) === want || srcs(), why);
+    await s.pick('#pic', 'img');
+    await s.picture('logo.png').and(s.page.locator('[aria-checked="true"]')).focus();
+    await s.page.keyboard.press('ArrowRight');
+    await shows('mug.png,cup.png', 'the arrow keys show it');
+    assert.equal(await s.changes(), 0);
+    await s.page.keyboard.press('Escape');
+    await shows('logo.png,cup.png', 'Esc puts it back');
+    await s.picked('img');
+    // The focus is on the one in use again.
+    await s.page.keyboard.press('ArrowRight');
+    await shows('mug.png,cup.png', 'the arrow keys again');
+    await s.page.keyboard.press('ArrowRight');
+    await shows('cup.png,cup.png', 'the next one');
+    await s.page.keyboard.press('Enter');
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'Enter chooses');
+    // Another element: the first keeps its change, a preview goes on its own.
+    await s.pick('#two', 'img');
+    await shows('cup.png,cup.png', 'the one chosen stays');
+    await s.picture('mug.png').hover();
+    await shows('cup.png,mug.png', 'a preview on the second');
+    await s.pick('#title', 'h1');
+    await shows('cup.png,cup.png', 'no preview left on it');
+    // An agent writes the page while one shows: the change stays, no preview.
+    await s.pick('#two', 'img');
+    await s.picture('mug.png').hover();
+    await shows('cup.png,mug.png', 'a preview again');
+    s.write('index.html', page('Tea garden'));
+    await s.frame.locator('h1', { hasText: 'Tea garden' }).waitFor();
+    await s.settled();
+    await shows('cup.png,cup.png', 'the change over an agent\'s write');
+    assert.equal(await s.changes(), 1);
+    // Another file and back; edit mode off and on.
+    await s.pick('#two', 'img');
+    await s.picture('mug.png').hover();
+    await shows('cup.png,mug.png', 'one more preview');
+    await s.open('other.html');
+    await s.frame.locator('#pic').waitFor({ state: 'detached' });
+    await s.open('index.html');
+    await s.wide();
+    await shows('cup.png,cup.png', 'back in the file');
+    await s.settled();
+    await s.id('tool-close').click();
+    await s.id('manual-edit-panel').waitFor({ state: 'detached' });
+    await shows('logo.png,cup.png', 'out of Edit the page shows what it has');
+    assert.ok(s.file().includes('src="logo.png"'), 'written');
+    await s.edit();
+    await shows('cup.png,cup.png', 'the change is still there');
+    await s.pick('#title', 'h1');
+    await s.id('manual-save').click();
+    await s.has('<img id="pic" src="cup.png"');
+    await s.settled();
+    // Discard puts the page back.
+    await s.pick('#pic', 'img');
+    await s.picture('mug.png').click();
+    await shows('mug.png,cup.png', 'chosen');
+    await s.id('manual-discard').click();
+    await shows('cup.png,cup.png', 'Discard');
+    assert.equal(await s.changes(), 0);
+  },
+
+  /** No picture, one, and 200 with names of all kinds, for a page in a folder:
+   * all can be had, and those out of view are not loaded. */
+  async picturelist(s) {
+    const page = (src = 'none.png') => LANDING.replace('</section>\n</body>', `<img id="pic" src="${src}" alt="Logo" width="90" height="60"></section>\n</body>`);
+    await s.show(page());
+    await s.wide();
+    await s.edit();
+    await s.pick('#pic', 'img');
+    await s.id('manual-upload').waitFor();
+    assert.equal(await s.id('manual-picture').count(), 0);
+    s.addPictures('assets/ấm trà số 1 (đen) 50%.png');
+    await s.id('manual-picture').waitFor();
+    assert.equal(await s.id('manual-picture').getAttribute('tabindex'), '0', 'Tab goes past it');
+    assert.equal(await s.id('manual-picture').getAttribute('aria-label'), 'ấm trà số 1 (đen) 50%.png');
+    // In a folder: the way to the picture is from the page.
+    const asked = new Set();
+    s.page.on('request', (r) => { if (/\/pic\/n\d+\.png/.test(r.url())) asked.add(r.url()); });
+    s.addPictures(...Array.from({ length: 198 }, (_, i) => `pic/n${i}.png`));
+    s.addPictures('pages/y.png'); // its folder too
+    s.write('pages/x.html', page('../pic/n120.png?v=1').replace('Tea house', 'In a folder'));
+    await s.id('show-files').click();
+    await s.page.locator('[data-testid="folder-row"][data-path="pages"]').click();
+    await s.open('pages/x.html');
+    await s.frame.locator('h1', { hasText: 'In a folder' }).waitFor();
+    await s.settled();
+    await s.wide();
+    await s.pick('#pic', 'img');
+    await until(async () => (await s.id('manual-picture').count()) === 200 || s.id('manual-picture').count(), 'all of them');
+    assert.equal(await s.id('manual-picture').first().getAttribute('data-path'), 'pic/n120.png', 'the one in use is not the first');
+    await until(async () => (await s.id('manual-picture').first().locator('img').evaluate((e) => e.naturalWidth)) === 1, 'the first is drawn');
+    await sleep(400);
+    assert.ok(asked.size < 40, `${asked.size} pictures loaded`);
+    const last = s.picture('assets/ấm trà số 1 (đen) 50%.png');
+    await last.click();
+    const url = `../assets/${encodeURIComponent('ấm trà số 1 (đen) 50%.png').replaceAll('(', '%28').replaceAll(')', '%29')}`;
+    await until(async () => (await s.frame.locator('#pic').evaluate((e) => `${e.getAttribute('src')} ${e.naturalWidth}`)) === `${url} 1` || s.frame.locator('#pic').getAttribute('src'), 'it shows');
+    await s.id('manual-save').click();
+    await s.has(`src="${url}"`, 'pages/x.html');
+    await s.settled();
+    await until(async () => (await s.frame.locator('#pic').evaluate((e) => e.naturalWidth)) === 1, 'it shows after Save');
+  },
+
   /** The variables are in a file, late: the colour in use is there meanwhile,
    * and the answer is for the element picked now. */
   async colourfile(s) {
@@ -2024,7 +2206,7 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     // A picture or a box has no text of its own: no typing.
     await s.frame.locator('#pic').dblclick();
     await s.picked('img');
-    await s.id('manual-src').waitFor();
+    await s.id('manual-pictures').waitFor();
     assert.equal(await s.frame.locator('[contenteditable]').count(), 0, 'typing in a picture');
     assert.equal(s.writes.length, 3);
   },
@@ -3035,7 +3217,7 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     await sleep(400);
     assert.equal(s.writes.length, 0, 'written to another element');
     await s.pick('#pic', 'img');
-    assert.equal(await s.id('manual-src').inputValue(), 'assets/new.png');
+    assert.equal(await s.id('manual-pictures').getAttribute('data-src'), 'assets/new.png');
     await s.id('manual-save').click();
     await s.has('src="assets/new.png"');
     await s.frame.locator('#pic[src="assets/new.png"]').waitFor({ state: 'attached' });
@@ -3225,6 +3407,7 @@ Object.assign(CASES, {
   /** Whatever a script does (#704, #705): the text, the style and the image
    * written are those of the card pressed, or nothing is; then Undo. */
   async scripts(s) {
+    s.addPictures('mug.png');
     await s.edit();
     const said = s.id('manual-not-in-source');
     for (const [kind, { js, gone = [], button = 'button', image: img = 'img' }] of Object.entries(SCRIPTS)) {
@@ -3283,7 +3466,7 @@ Object.assign(CASES, {
         out.image = await refused('the image');
       } else {
         await s.picked('img');
-        await s.id('manual-src').fill('mug.png');
+        await s.picture('mug.png').click();
         await s.id('manual-save').click();
         await wrote(second('cup.png', 'mug.png'), 'the image of the second card');
         await undo('the image');
@@ -3479,6 +3662,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
   /** A list with names of its own (`data-od-id`), an image and a link that a
    * script draws again as they were: every edit goes to its element. */
   async redrawn(s) {
+    s.addPictures('mug.png');
     const page = (js) => `<!doctype html><html><head><style>button{user-select:none}</style></head><body><h1>Shop</h1><div id="l">
 <p><button data-od-id="b1">Buy</button></p>
 <p><button data-od-id="b2">Buy</button></p>
@@ -3550,7 +3734,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await undone('the removal');
       if (js === ORDER) continue;
       await s.pick('#l img', 'img');
-      await s.id('manual-src').fill('mug.png');
+      await s.picture('mug.png').click();
       await s.id('manual-save').click();
       await wrote(now('tea.png', 'mug.png'), 'the image');
       await undone('the image');
@@ -3885,7 +4069,7 @@ Object.assign(CASES, {
       ['sec', 'Section', 'Background,SpaceAbove,SpaceBelow,Align', near],
     ]) {
       await s.frame.locator(`#${id}`).click(at);
-      const seen = async () => `${await s.page.locator('.strip-kind').innerText()}: ${(await s.id('manual-control').evaluateAll((l) => l.map((c) => c.dataset.control))).join()}`;
+      const seen = async () => `${await s.page.locator('.strip-kind .strip-word').innerText()}: ${(await s.id('manual-control').evaluateAll((l) => l.map((c) => c.dataset.control))).join()}`;
       await until(async () => (await seen()) === `${name}: ${controls}` || seen(), `the controls of #${id}`);
     }
     // The whole icon, not the path pressed: its colour and size are written

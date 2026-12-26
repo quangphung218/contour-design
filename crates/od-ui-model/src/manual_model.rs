@@ -78,6 +78,75 @@ pub fn relative_url(page: &str, target: &str) -> String {
         .join("/")
 }
 
+/// The project path of the file that `url` names in the page `page`: what
+/// [`relative_url`] was made from. None for one of another site, or one that is
+/// no file of the project.
+#[must_use]
+pub fn project_path(page: &str, url: &str) -> Option<String> {
+    let url = url.trim().split(['?', '#']).next().unwrap_or_default();
+    let scheme = url
+        .split('/')
+        .next()
+        .is_some_and(|first| first.contains(':'));
+    if url.is_empty() || url.starts_with('/') || scheme {
+        return None;
+    }
+    let mut path: Vec<String> = page.split('/').map(str::to_owned).collect();
+    path.pop();
+    for part in url.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                path.pop()?;
+            }
+            name => path.push(decoded(name)?),
+        }
+    }
+    Some(path.join("/"))
+}
+
+/// `segment` with its `%XX` read.
+fn decoded(segment: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(segment.len());
+    let mut bytes = segment.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let hex = |b: u8| char::from(b).to_digit(16);
+        let (high, low) = (hex(bytes.next()?)?, hex(bytes.next()?)?);
+        out.push(u8::try_from(high * 16 + low).ok()?);
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The pictures to choose from, in the order that they stay in while an element
+/// is picked: `before`, then none. New ones come first, the newest of them at
+/// the start; at first the one `now` in use is before them all.
+#[must_use]
+pub fn picture_order(
+    before: Option<&[String]>,
+    files: &[(String, f64)],
+    now: Option<&str>,
+) -> Vec<String> {
+    let kept: Vec<String> = before
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| files.iter().any(|(path, _)| path == *p))
+        .cloned()
+        .collect();
+    let mut new: Vec<&(String, f64)> = files.iter().filter(|(p, _)| !kept.contains(p)).collect();
+    new.sort_by(|(a, x), (b, y)| y.total_cmp(x).then_with(|| a.cmp(b)));
+    if before.is_none() {
+        new.sort_by_key(|(p, _)| Some(p.as_str()) != now);
+    }
+    new.into_iter()
+        .map(|(p, _)| p.clone())
+        .chain(kept)
+        .collect()
+}
+
 /// Encodes what a URL path segment cannot hold as is.
 fn percent_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -602,6 +671,10 @@ impl DraftBook {
                 edit.attributes.insert(name.to_owned(), value);
             }
         }
+        edit.whole_picture = self.ident.tag == "img"
+            && clean.src != typed.src
+            && !typed.src.is_empty()
+            && !edit.attributes.contains_key("srcset");
         Ok((!edit.attributes.is_empty()).then_some((edit, Part::Attributes)))
     }
 
@@ -710,6 +783,81 @@ mod tests {
             text_by_script: false,
             place: None,
         }
+    }
+
+    #[test]
+    fn the_url_of_a_picture_leads_back_to_its_file() {
+        for (page, file) in [
+            ("index.html", "assets/new.png"),
+            ("pages/a/tea.html", "ảnh/Ấm trà 100%.png"),
+            ("pages/tea.html", "pages/a#b?.png"),
+        ] {
+            let url = relative_url(page, file);
+            assert_eq!(project_path(page, &url).as_deref(), Some(file), "{url}");
+        }
+        let of = |url| project_path("pages/tea.html", url);
+        assert_eq!(of("./x.png?v=2#a").as_deref(), Some("pages/x.png"));
+        assert_eq!(of("../ảnh trà.png").as_deref(), Some("ảnh trà.png"));
+        for other in [
+            "",
+            "https://a.vn/x.png",
+            "data:,",
+            "//a.vn/x.png",
+            "/x.png",
+            "../../x.png",
+            "%zz.png",
+        ] {
+            assert_eq!(of(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_pictures_keep_their_places() {
+        let files = |l: &[(&str, f64)]| {
+            l.iter()
+                .map(|(p, t)| ((*p).to_owned(), *t))
+                .collect::<Vec<_>>()
+        };
+        let first = picture_order(
+            None,
+            &files(&[("a", 1.0), ("b", 3.0), ("c", 2.0)]),
+            Some("a"),
+        );
+        assert_eq!(first, ["a", "b", "c"]);
+        // One is changed, one is new, one went; another is in use now.
+        let then = picture_order(
+            Some(&first),
+            &files(&[("a", 1.0), ("c", 9.0), ("d", 5.0)]),
+            Some("c"),
+        );
+        assert_eq!(then, ["d", "a", "c"]);
+        assert!(picture_order(None, &[], None).is_empty());
+    }
+
+    #[test]
+    fn a_picture_chosen_is_the_only_one_of_its_element() {
+        let read = |tag: &str| SourceElementResponse {
+            tag: tag.into(),
+            attributes: vec![SourceAttribute {
+                name: "srcset".into(),
+                value: "a.png 2x".into(),
+            }],
+            ..SourceElementResponse::default()
+        };
+        let edit = |tag: &str, src: &str, attrs: Option<&str>| {
+            let mut book = DraftBook::default();
+            let mut typed = book.read(&Drafts::default(), &read(tag), false);
+            typed.src = src.into();
+            if let Some(attrs) = attrs {
+                typed.attrs = attrs.into();
+            }
+            book.edit(&typed).unwrap().unwrap().0
+        };
+        assert!(edit("img", "new.png", None).whole_picture);
+        assert!(!edit("img", "", Some("{\"title\":\"x\"}")).whole_picture);
+        assert!(!edit("video", "new.webm", None).whole_picture);
+        // The user said which others there are.
+        assert!(!edit("img", "new.png", Some("{\"srcset\":\"b.png 2x\"}")).whole_picture);
     }
 
     #[test]

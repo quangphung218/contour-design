@@ -283,6 +283,10 @@ pub struct Manual {
     /// The colours of the project's design system.
     pub design: RwSignal<Option<DesignColors>>,
     pub selected: RwSignal<Option<ElementName>>,
+    /// The pictures that the page shows and its source has not, as it was told
+    /// of them last; and those saved since, until it loads again.
+    pictures: StoredValue<Vec<(ElementName, String)>>,
+    saved_pictures: StoredValue<Vec<(ElementName, String)>>,
     /// The elements left for the box around each: the way back down.
     below: StoredValue<Vec<ElementName>>,
     /// The picked element as the source has it, once read.
@@ -375,6 +379,8 @@ impl Manual {
             clear: Clear::new(),
             design: RwSignal::new(None),
             selected: RwSignal::new(None),
+            pictures: StoredValue::new(Vec::new()),
+            saved_pictures: StoredValue::new(Vec::new()),
             below: StoredValue::new(Vec::new()),
             element: RwSignal::new(None),
             all_open: RwSignal::new(false),
@@ -800,6 +806,18 @@ impl Manual {
     /// `el`: in the fields, or kept (another element or file shows
     /// now), where it goes once nothing is left to apply.
     fn written(self, file: &str, shown: bool, el: &ElementName, part: mm::Part, sent: &mm::Drafts) {
+        // The page shows the picture of the source from its next load on.
+        let picture = self.pictures.with_value(|p| {
+            p.iter()
+                .find(|(e, src)| e == el && *src == sent.src)
+                .cloned()
+        });
+        if let Some(picture) = picture.filter(|_| shown && !matches!(part, mm::Part::Html)) {
+            self.saved_pictures.update_value(|s| {
+                s.retain(|(e, _)| e != el);
+                s.push(picture);
+            });
+        }
         if self.in_fields(shown, el) {
             self.book.update_value(|book| book.written(part, sent));
             return;
@@ -1081,7 +1099,7 @@ impl Manual {
     }
 
     /// Subscribes the running effect to the typed fields.
-    fn track_drafts(self) {
+    pub(super) fn track_drafts(self) {
         self.href.track();
         self.src.track();
         self.alt.track();
@@ -1275,6 +1293,9 @@ impl StudioCtx {
     pub(super) fn manual_ready(self) {
         bridge::post_main(&pb::layers_request());
         let m = self.tools.manual;
+        m.pictures.set_value(Vec::new());
+        m.saved_pictures.set_value(Vec::new());
+        self.show_pictures();
         if let Some(sel) = m.selected.get_untracked() {
             if let Some(text) = m.found_text.get_value() {
                 // Still to be told whether it holds Find's match: ask so.
@@ -1355,6 +1376,37 @@ impl StudioCtx {
             if !in_page {
                 super::focus::focus_testid_next_frame("tool-panel");
             }
+        }
+    }
+
+    /// The page shows the pictures chosen for its elements and not saved.
+    pub(super) fn show_pictures(self) {
+        let m = self.tools.manual;
+        let Some(file) = self.active_untracked() else {
+            return;
+        };
+        let chosen = |(el, book, typed): (ElementName, mm::DraftBook, mm::Drafts)| {
+            let new = book.clean().is_some_and(|c| c.src != typed.src) && !typed.src.is_empty();
+            new.then_some((el, typed.src))
+        };
+        let mut all: Vec<_> = m.typed_for(&file).into_iter().filter_map(chosen).collect();
+        for one in m.saved_pictures.get_value() {
+            if !all.iter().any(|(el, _)| *el == one.0) {
+                all.push(one);
+            }
+        }
+        if m.pictures.with_value(|was| *was != all) {
+            bridge::post_main(&pb::pictures(&all));
+            m.pictures.set_value(all);
+        }
+    }
+
+    /// Out of edit mode the page shows what it has.
+    pub(super) fn hide_pictures(self) {
+        let m = self.tools.manual;
+        let was = m.pictures.try_update_value(std::mem::take);
+        if was.is_some_and(|was| !was.is_empty()) {
+            bridge::post_main(&pb::pictures(&[]));
         }
     }
 

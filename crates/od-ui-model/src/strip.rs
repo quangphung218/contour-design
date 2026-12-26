@@ -65,7 +65,7 @@ impl Control {
             Self::Align => T::PropAlign,
             Self::Opens => T::EditOpens,
             Self::Corners => T::PropRadius,
-            Self::Picture => T::ElPicture,
+            Self::Picture => T::EditPictures,
             Self::Width => T::PropWidth,
             Self::Description => T::EditDescription,
             Self::InnerSpace => T::PropPadding,

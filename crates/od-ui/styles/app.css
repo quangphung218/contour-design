@@ -2218,6 +2218,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-message.error-text { color: var(--color-danger); }
 .strip-skeleton { height: 58px; margin: var(--space-4) var(--space-3); border-radius: var(--radius-md); }
 .strip-controls { box-sizing: border-box; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 100%; padding: var(--space-3) 0; }
+.strip-controls:has(> [data-control="Picture"]) { grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr)); }
 .strip-control { container: control / inline-size; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-3); border-left: 1px solid var(--color-border-subtle); }
 .strip-control:first-child { border-left: 0; }
 .strip-label { display: flex; align-items: center; gap: var(--space-1); min-width: 0; height: 24px; font-size: var(--text-sm); }
@@ -2271,6 +2272,20 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-font-item.active { background: var(--color-accent-soft); color: var(--color-accent-text); }
 .strip-weights { display: flex; }
 .strip-weights > .seg { flex: 1; min-width: 0; }
+/* The pictures of the project: one row, cut at its end where there are more. */
+.strip-pictures { flex: 1; min-width: 0; display: flex; gap: var(--space-0-5); height: 32px; overflow: auto hidden; scrollbar-width: none; overscroll-behavior: contain; }
+.strip-pictures::-webkit-scrollbar { display: none; }
+.strip-picture { position: relative; flex: none; box-sizing: border-box; width: 42px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; }
+.strip-picture:hover { background: var(--color-fill); }
+.strip-picture:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.strip-picture > .lazy-frame { inset: 3px; overflow: hidden; border-radius: var(--radius-xs); background: var(--color-surface-sunken); box-shadow: 0 0 0 1px var(--color-border); }
+.strip-picture[aria-checked="true"] > .lazy-frame { box-shadow: 0 0 0 2px var(--color-accent); }
+.strip-picture:focus-visible[aria-checked="true"] { outline-offset: 0; }
+.strip-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+@container control (max-width: 260px) {
+  .strip-other-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .strip-field > .strip-other { width: 30px; padding: 0; }
+}
 /* A colour control: the page's colours, one Tab stop, and "+". The swatch is
    the whole target; its colour is drawn a little smaller, ring around it. */
 .strip-colors { position: relative; display: flex; align-items: center; min-width: 0; width: 100%; }
@@ -2355,7 +2370,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-parents-menu .strip-own-name { position: static; width: auto; height: auto; clip-path: none; }
   .edit-strip .strip-narrow.strip-sized { display: inline-grid; }
   .strip-all, .strip-save .btn[data-testid="manual-discard"] { width: var(--control-sm); padding: 0; }
-  .strip-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 0; padding: var(--space-1-5) 0; }
+  .strip-controls, .strip-controls:has(> [data-control="Picture"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 0; padding: var(--space-1-5) 0; }
   .strip-control { gap: var(--space-0-5); justify-content: center; }
   .strip-control:nth-child(odd) { border-left: 0; }
   .strip-field, .ruler { height: 30px; }

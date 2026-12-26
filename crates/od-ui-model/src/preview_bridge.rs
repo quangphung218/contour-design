@@ -540,7 +540,7 @@ pub enum BridgeMsg {
     #[serde(rename = "od:located")]
     Located { items: Vec<Located> },
     #[serde(rename = "od:inspect-result")]
-    InspectResult(Inspected),
+    InspectResult(Box<Inspected>),
     #[serde(rename = "od:page-colors")]
     PageColors(PageColors),
     #[serde(rename = "od:page-sizes")]
@@ -775,6 +775,18 @@ pub fn inspect(el: &ElementName) -> Value {
 #[must_use]
 pub fn page_colors_request(el: &ElementName) -> Value {
     about(el, json!({ "type": "od:page-colors-request" }))
+}
+
+/// Host → bridge: the pictures chosen and not saved, all of them, by the `src`
+/// that each `<img>` will have. The page shows these; one no longer in the list
+/// goes back to what it was.
+#[must_use]
+pub fn pictures(items: &[(ElementName, String)]) -> Value {
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(el, src)| about(el, json!({ "src": src })))
+        .collect();
+    json!({ "type": "od:pictures", "items": items })
 }
 
 /// Host → bridge: outline `el` as the pointer on it does; None: no more.
