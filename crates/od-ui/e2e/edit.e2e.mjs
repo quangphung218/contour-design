@@ -47,9 +47,9 @@
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 
 const BIN = process.env.OD_E2E_BIN;
@@ -303,7 +303,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await s.picked(tag);
       const start = Date.now();
       while (Date.now() - start < 1000) {
-        const name = await id('manual-element').getAttribute('title', { timeout: 1000 }).catch(() => null);
+        const name = await id('manual-element').getAttribute('data-selector', { timeout: 1000 }).catch(() => null);
         const its = await frame.locator(selector).evaluate((e, n) => {
           try { return (e.closest('svg') ?? e).matches(n); } catch { return false; }
         }, name, { timeout: 1000 }).catch(() => false);
@@ -418,6 +418,18 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
         return value !== null;
       }, `the ${prop} of ${selector}`);
       return value;
+    },
+    /** A picture of the project in the strip. */
+    picture: (path) => id('manual-picture').and(page.locator(`[data-path="${path}"]`)),
+    /** Pictures put in the project, the first the newest. */
+    addPictures: (...paths) => {
+      for (const [i, path] of paths.entries()) {
+        const to = join(data, 'projects', project.id, path);
+        mkdirSync(dirname(to), { recursive: true });
+        writeFileSync(to, PNG);
+        const at = Date.now() / 1000 - 60 - i * 10;
+        utimesSync(to, at, at);
+      }
     },
     versions: async () => (await (await fetch(`${base}/files/index.html/versions`)).json()).versions,
     /** `retype`, once the host read where the element is in the source: an
@@ -1298,6 +1310,327 @@ Element.prototype.getBoundingClientRect = function () {
     await s.has('<h2 id="tall" style="font-size: 80px">');
   },
 
+  /** The colour in use pressed right after a pick in the list of layers, with
+   * the pointer never in the page: no change (#724). */
+  async calm(s) {
+    await s.show(LANDING);
+    await s.wide();
+    await s.edit();
+    await s.view('layers');
+    await s.page.locator('[data-testid="manual-layer"]', { hasText: 'Our tea' }).last().click();
+    await s.picked('h2');
+    await s.all(false);
+    await s.swatch('color', 'ink').waitFor();
+    await s.swatch('color', 'ink').click();
+    await sleep(200);
+    assert.equal(await s.changes(), 0, 'the colour in use counts');
+    await s.swatch('color', 'sea').click();
+    await until(async () => (await s.changes()) === 1, 'another one is a change');
+  },
+
+  /** An element that a scroll does not move: its size changed does not scroll
+   * the page behind it (#724). Nor a deck with a picture that sticks out. */
+  async still(s) {
+    const page = LANDING.replace('</style>', '#tall{height:2400px}#buy{position:fixed;left:30px;bottom:24px;font-size:20px;margin:0}#bar{position:sticky;top:0;height:80px;display:flex;align-items:center;background:#fff}#name{font-size:20px;margin:0}</style>')
+      .replace('</body>', '<nav id="bar"><p id="name">Tea house and all of its rooms</p></nav><div id="tall"></div><p id="buy">Buy it</p></body>');
+    await s.show(page);
+    await s.wide();
+    await s.edit();
+    const y = () => s.frame.locator('body').evaluate(() => Math.round(window.scrollY));
+    for (const selector of ['#buy', '#name']) {
+      await s.frame.locator('body').evaluate(() => window.scrollTo(0, 900));
+      await s.pick(selector, 'p');
+      await s.drag('font-size', 60, true);
+      await until(async () => parseFloat(await s.css(selector, 'font-size')) > 40, 'larger');
+      assert.equal(await y(), 900, `${selector}: the page scrolled in a drag`);
+      await s.page.mouse.up();
+      await until(async () => (await s.changes()) === 1, 'chosen');
+      assert.equal(await y(), 900, `${selector}: the page scrolled`);
+      await s.id('manual-discard').click();
+      await until(async () => (await s.changes()) === 0, 'discarded');
+    }
+    const deck = SLIDES.replace('</style>', 'body{overflow:hidden;height:100vh}.slide.active{display:flex;flex-direction:column;justify-content:center}#title{font-size:90px;margin:0}#art{position:absolute;top:60vh;left:20px;width:80px;height:120vh;background:#ccc}</style>')
+      .replace('<h2>Part</h2>', '<h2>Part</h2><i id="art"></i>');
+    await s.show(deck, 'deck.html');
+    await s.pick('#title', 'h1');
+    await s.drag('font-size', 40, true);
+    await until(async () => parseFloat(await s.css('#title', 'font-size')) < 60, 'smaller');
+    assert.equal(await y(), 0, 'the slide moved');
+    await s.page.mouse.up();
+    await until(async () => (await s.changes()) === 1, 'chosen on the slide');
+    assert.equal(await y(), 0, 'the slide moved once it was let go');
+  },
+
+  /** The font menu by the keyboard: Enter twice keeps the font; the one in use
+   * is no change (#724). */
+  async fontkeys(s) {
+    await s.show(LANDING.replace('</style>', '#title{font-family:Georgia,serif}</style>'));
+    await s.edit();
+    for (const [selector, tag] of [['#title', 'h1'], ['.rule', 'p']]) {
+      await s.pick(selector, tag);
+      const font = s.id('manual-style-font-family');
+      const was = await font.getAttribute('data-value');
+      for (let i = 0; i < 3; i++) {
+        await font.focus();
+        await s.page.keyboard.press('Enter');
+        await s.page.keyboard.press('Enter');
+        await sleep(100);
+        if (await s.id('manual-fonts-pop').isVisible()) await s.page.keyboard.press('Escape');
+        await s.id('manual-fonts-pop').waitFor({ state: 'detached' });
+        assert.equal(await font.getAttribute('data-value'), was, 'another font');
+        assert.equal(await s.changes(), 0, 'the font in use counts');
+      }
+      await font.click();
+      await s.page.locator('[data-testid=manual-font][aria-checked=true]').click();
+      await s.id('manual-fonts-pop').waitFor({ state: 'detached' });
+      assert.equal(await s.changes(), 0, 'the font in use pressed counts');
+    }
+  },
+
+  /** A menu of the strip does not cover the text that it changes, at 900×600
+   * too and wherever the text is (#724). Closed, all is where it was. */
+  async clear(s) {
+    const texts = Array.from({ length: 9 }, (_, i) => `<h2 id="t${i}">Our tea ${i}</h2>`).join('');
+    await s.show(LANDING.replace('</style>', 'h2{margin:0;padding:12px 0}#pin{position:fixed;right:40px;bottom:10px}</style>').replace('</body>', `<section>${texts}</section><p id="pin">Open now</p></body>`));
+    await s.edit();
+    for (const [width, height] of [[900, 600], [1360, 860]]) {
+      await s.page.setViewportSize({ width, height });
+      const seen = async (selector) => {
+        const frame = await s.id('preview').boundingBox();
+        const t = await s.frame.locator(selector).evaluate((el) => {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          const b = r.getBoundingClientRect();
+          return { x: b.x, y: b.y, width: b.width, height: b.height, all: innerWidth };
+        });
+        const zoom = frame.width / t.all; // a small window shows the page smaller
+        return { left: frame.x + t.x * zoom, right: frame.x + (t.x + t.width) * zoom, top: frame.y + t.y * zoom, bottom: frame.y + (t.y + t.height) * zoom };
+      };
+      for (const selector of ['#title', '#t0', '#t4', '#t8', '#pin']) {
+        await s.pick(selector, selector === '#title' ? 'h1' : selector === '#pin' ? 'p' : 'h2');
+        for (const [button, menu] of [['manual-style-font-family', 'manual-fonts-pop'], ['manual-more-color', 'manual-colors-pop']]) {
+          await s.id(button).waitFor();
+          const was = JSON.stringify(await seen(selector));
+          await s.id(button).click();
+          await s.id(menu).waitFor();
+          const apart = async () => {
+            const [t, m] = [await seen(selector), await s.id(menu).boundingBox()];
+            return t.right <= m.x || t.left >= m.x + m.width || t.bottom <= m.y || JSON.stringify([t, m]);
+          };
+          await until(async () => (await apart()) === true || apart(), `${width}: ${menu} over ${selector}`);
+          const stage = await s.page.locator('.preview-stage').boundingBox();
+          assert.ok((await seen(selector)).top >= stage.y, `${width}: ${selector} above the view`);
+          await s.page.keyboard.press('Escape');
+          await s.id(menu).waitFor({ state: 'detached' });
+          await until(async () => JSON.stringify(await seen(selector)) === was, 'where it was');
+        }
+      }
+    }
+  },
+
+  /** The handle of a ruler: pressed and let go it changes nothing; the band goes
+   * from what the page has now, after a Save too (#724). */
+  async handle(s) {
+    await s.show(LANDING.replace('</style>', '#title{font-size:46px}</style>'));
+    await s.wide();
+    await s.edit();
+    await s.pick('#title', 'h1');
+    const ruler = s.ruler('font-size');
+    await ruler.locator('.ruler-mark').first().waitFor();
+    const middle = async () => {
+      const b = await ruler.locator('.ruler-handle').boundingBox();
+      return [b.x + b.width / 2, b.y + b.height / 2];
+    };
+    for (const off of [-4, -2, 0, 2, 4]) {
+      const [x, y] = await middle();
+      await s.page.mouse.move(x + off, y);
+      await s.page.mouse.down();
+      await s.page.mouse.move(x + off + 1, y);
+      await sleep(60);
+      await s.page.mouse.up();
+      await sleep(60);
+      assert.deepEqual([await s.css('#title', 'font-size'), await s.changes()], ['46px', 0], `pressed ${off} px from its middle`);
+    }
+    // With Shift a pixel of the pointer is one of the size.
+    const [x, y] = await middle();
+    await s.page.mouse.move(x + 3, y);
+    await s.page.mouse.down();
+    await s.page.keyboard.down('Shift');
+    await s.page.mouse.move(x + 10, y, { steps: 3 });
+    await s.page.mouse.up();
+    await s.page.keyboard.up('Shift');
+    await until(async () => (await s.css('#title', 'font-size')) === '53px' || s.css('#title', 'font-size'), 'seven pixels more');
+    await s.id('manual-save').click();
+    await s.has('font-size: 53px');
+    await s.settled();
+    await s.slide('font-size', 60);
+    const [track, band] = [await ruler.locator('.ruler-track').boundingBox(), await ruler.locator('.ruler-band').boundingBox()];
+    const marks = await s.marks('font-size');
+    const at = (v) => { const i = marks.findIndex((m) => m >= v); return track.x + track.width * (i - 1 + (v - marks[i - 1]) / (marks[i] - marks[i - 1])) / (marks.length - 1); };
+    assert.ok(Math.abs(band.x - at(53)) < 2, `the band starts at ${band.x}, 53 px is at ${at(53)}, 46 px at ${at(46)}`);
+  },
+
+  /** A style sheet later than the app waits: once it is there, the colours and
+   * the sizes are those of the page, with nothing left of before (#724). */
+  async latecss(s) {
+    const css = LANDING.match(/<style>([^]*?)<\/style>/)[1].replace('color:var(--ink)}section', 'color:#223344}section')
+      .replace('#hero h1{color:var(--ink)', '#hero h1{font-size:62px;color:#0a5a8a');
+    // By a script: one in the HTML holds back what Chromium draws or tells.
+    const page = LANDING.replace(/<style>[^]*?<\/style>/, '<style>i{}</style>')
+      .replace('</body>', "<script>const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'look.css'; document.body.append(l);</script></body>");
+    s.write('look.css', css);
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    await s.context.route(/look\.css/, async (route) => {
+      await gate;
+      await route.fallback();
+    });
+    await s.edit();
+    s.write('index.html', page);
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await until(async () => (await s.colors('color')).includes('#000000') || s.colors('color'), 'the colours with no style sheet');
+    await s.ruler('font-size').locator('.ruler-mark').first().waitFor();
+    release();
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(10, 90, 138)', 'the style sheet');
+    await until(async () => (await s.checked('color')) === 'sea' || s.colors('color'), 'its colour chosen');
+    assert.ok(!(await s.colors('color')).includes('#000000'), `black stays: ${await s.colors('color')}`);
+    await until(async () => (await s.marks('font-size')).includes(62) || s.marks('font-size'), 'the marks of the page');
+    assert.equal(await s.size('font-size'), '62 px');
+  },
+
+  /** What the strip calls an element and the boxes around it: by their heading,
+   * their label or their number, as text; two beside the name at most. */
+  async names(s) {
+    const page = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.card{padding:16px;border:1px solid #ccc;margin:8px 0}header,footer,nav{padding:12px}.in{padding:10px;background:#f6f6f6}
+</style></head><body>
+<header><p id="brand">Tea house</p></header><nav aria-label="Main"><p id="go">Menu</p></nav>
+<section id="first"><div class="full"><h1 id="title">Tea &lt;img src=x onerror=&quot;window.top.__bad=1;window.__bad=1&quot;&gt; house</h1><div class="in"><div class="card" id="green"><h3>Green</h3><div class="in"><p id="leaf">Fresh leaf.</p></div></div><div class="card"><h3>Black</h3></div></div></div></section>
+<section id="second"><p id="alone">No heading here.</p></section>
+<section id="third" data-od-label="Prices"><p id="cost">10 USD</p></section>
+<footer><p id="end">Hanoi</p></footer></body></html>`;
+    s.write('index.html', page);
+    await s.frame.locator('#leaf').waitFor();
+    await s.settled();
+    await s.wide();
+    await s.edit();
+    const own = async () => (await s.id('manual-element').innerText()).trim();
+    const shown = () => s.id('manual-parent').evaluateAll((l) => l.map((b) => b.title));
+    const both = async (selector, tag, name, around) => {
+      await s.pick(selector, tag);
+      await until(async () => (await own()) === name || own(), name);
+      await until(async () => String(await shown()) === String(around) || shown(), `around ${selector}: ${around}`);
+    };
+    const first = 'Section: Tea <img src=x onerror="window.top.__bad=1;window.__bad=1"> house';
+    await both('#leaf', 'p', 'Paragraph', ['Card: Green', first]);
+    assert.equal(await s.page.locator('.strip-in').innerText(), 'in');
+    assert.equal(await s.page.locator('.edit-strip img').count(), 0, 'the heading came in as HTML');
+    assert.equal(await s.page.evaluate(() => window.__bad), undefined);
+    await s.id('manual-parents').click();
+    // `.full` is as large as the inside of its section, not as the section.
+    assert.deepEqual(await s.id('manual-other-parent').evaluateAll((l) => l.filter((b) => b.offsetParent).map((b) => b.textContent)), ['Box', 'Box', 'Box']);
+    assert.equal(await s.id('manual-parents').getAttribute('aria-label'), 'Other boxes around it');
+    await s.page.keyboard.press('Escape');
+    await both('#alone', 'p', 'Paragraph', ['Section 2']);
+    await both('#cost', 'p', 'Paragraph', ['Section: Prices']);
+    await both('#brand', 'p', 'Paragraph', ['Page header']);
+    await both('#go', 'p', 'Paragraph', ['Navigation']);
+    await both('#end', 'p', 'Paragraph', ['Page footer']);
+    // The box itself: its own name.
+    await s.frame.locator('#second').click({ position: { x: 4, y: 4 } });
+    await s.picked('section');
+    await until(async () => (await own()) === 'Section 2' || own(), 'the section itself');
+    assert.equal(await s.id('manual-parent').count(), 0);
+    // As large as the element in it: left out, but not one with a name.
+    s.write('index.html', page.replace('</style>', '#first,.full{padding:0}</style>'));
+    await s.settled();
+    await s.pick('#leaf', 'p');
+    await until(async () => String(await shown()) === String(['Card: Green', first]) || shown(), 'the section stays');
+    await s.id('manual-parents').click();
+    assert.equal(await s.id('manual-other-parent').evaluateAll((l) => l.filter((b) => b.offsetParent).length), 2, 'a box as large as its section');
+    await s.page.keyboard.press('Escape');
+    // A slide by its number.
+    s.write('deck.html', SLIDES.replace('<h2>Part</h2>', '<h2 id="part">Part</h2>'));
+    await s.open('deck.html');
+    await s.frame.locator('#part').waitFor();
+    await s.settled();
+    await both('#part', 'h2', 'Heading', ['Slide 1']);
+  },
+
+  /** The boxes around the element picked: outlined under the pointer, picked by
+   * a click or Alt+Up; Alt+Down goes back. Nothing moves, nothing is lost. */
+  async parents(s) {
+    const inner = '<div class="card" id="green"><h3>Green</h3><p id="leaf">Fresh leaf.</p></div>';
+    const style = '.card{padding:16px;border:1px solid #ccc;width:300px}';
+    await s.show(LANDING.replace('</style>', `${style}#plain{min-height:1500px}</style>`).replace('</section>\n</body>', `${inner}</section>\n</body>`));
+    await s.wide();
+    await s.edit();
+    await s.frame.locator('body').evaluate(() => window.scrollTo(0, 60));
+    await s.pick('#leaf', 'p');
+    const y = await s.frame.locator('body').evaluate(() => window.scrollY);
+    const outline = () => s.frame.locator('html').evaluate(() => {
+      const blue = [...document.querySelectorAll('[data-od-bridge-ui]')].find((e) => /37, 99, 235/.test(e.style.borderColor || e.style.border));
+      if (!blue || blue.style.display === 'none') return null;
+      const [r, on] = [blue.getBoundingClientRect(), [...document.querySelectorAll('[id]')]];
+      return on.find((e) => { const b = e.getBoundingClientRect(); return ['left', 'top', 'width', 'height'].every((k) => Math.abs(b[k] - r[k]) < 1); })?.id ?? 'another';
+    });
+    const parent = (name) => s.page.getByTestId('manual-parent').and(s.page.locator(`[title="${name}"]`));
+    await parent('Section: Our tea').hover();
+    await until(async () => (await outline()) === 'plain' || outline(), 'the section outlined');
+    await parent('Card: Green').hover();
+    await until(async () => (await outline()) === 'green' || outline(), 'the card outlined');
+    await s.id('manual-redo').hover({ force: true });
+    await until(async () => (await outline()) === null || outline(), 'no outline');
+    // Another element with a change that is not saved: it stays.
+    await s.slide('font-size', 30);
+    await until(async () => (await s.changes()) === 1, 'a change');
+    const same = async (tag, name) => {
+      await s.picked(tag);
+      await until(async () => (await s.id('manual-element').getAttribute('title')) === name || s.id('manual-element').getAttribute('title'), name);
+      assert.equal(await s.frame.locator('body').evaluate(() => window.scrollY), y, 'the page scrolled');
+      await until(async () => (await outline()) === null || outline(), `an outline left at ${name}`);
+      assert.deepEqual([await s.changes(), await s.css('#leaf', 'font-size')], [1, '30px'], 'the change went');
+    };
+    await parent('Card: Green').click();
+    await same('div', 'Card: Green');
+    await until(async () => (await s.focus()) === 'tool-panel', 'the focus in the strip');
+    await s.page.keyboard.press('Alt+ArrowUp');
+    await same('section', 'Section: Our tea');
+    await s.page.keyboard.press('Alt+ArrowUp'); // nothing around it
+    await s.page.keyboard.press('Alt+ArrowDown');
+    await same('div', 'Card: Green');
+    await s.page.keyboard.press('Alt+ArrowDown');
+    await same('p', 'Paragraph');
+    await s.page.keyboard.press('Alt+ArrowDown'); // no way further
+    await same('p', 'Paragraph');
+    // Twice at once, before the page told of the first.
+    await s.page.evaluate(() => {
+      for (let i = 0; i < 2; i++) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
+    });
+    await same('section', 'Section: Our tea');
+    // From a control of the strip: the arrow keys of a group are not meant.
+    await s.id('manual-colors-background-color').locator('[tabindex="0"]').focus();
+    await s.page.keyboard.press('Alt+ArrowDown');
+    await same('div', 'Card: Green');
+    // The save writes the change of the element left.
+    await s.id('manual-save').click();
+    await s.has('<p id="leaf" style="font-size: 30px">');
+    await s.settled();
+    // A deck, with the keys pressed in the page: it stays on its slide.
+    const deck = SLIDES.replace('</style>', `${style}</style>`).replace('<h2>Part</h2>', inner)
+      .replace('</body>', '<script>window.__keys=[];const go=(d)=>{const l=[...document.querySelectorAll(".slide")];const i=l.findIndex((x)=>x.classList.contains("active"));l[i].classList.remove("active");l[Math.max(0,Math.min(l.length-1,i+d))].classList.add("active")};for(const t of ["keydown","keyup"])addEventListener(t,(e)=>{window.__keys.push(e.key);if(t==="keydown"&&e.key==="ArrowDown")go(1);if(t==="keydown"&&e.key==="ArrowUp")go(-1)},true)</script></body>');
+    await s.show(deck, 'deck.html');
+    await s.pick('#leaf', 'p');
+    await until(async () => (await s.id('manual-parent').count()) === 2, 'its boxes');
+    for (const [key, tag] of [['ArrowUp', 'div'], ['ArrowUp', 'section'], ['ArrowDown', 'div'], ['ArrowDown', 'p']]) {
+      await s.page.keyboard.press(`Alt+${key}`);
+      await s.picked(tag);
+      assert.equal(await s.frame.locator('.slide.active').getAttribute('id'), 'one', `Alt+${key} moved the deck`);
+    }
+    assert.ok(!(await s.frame.locator('body').evaluate(() => window.__keys)).some((k) => /Arrow/.test(k)), 'the deck saw the keys');
+  },
+
   /** The tasks of #696 in as many clicks as it says, with nothing typed or
    * scrolled: a page and a deck. */
   async clicks(s) {
@@ -1353,6 +1686,247 @@ Element.prototype.getBoundingClientRect = function () {
       const round = await mark('border-radius', 3);
       await saved(4, `id="tea" style="border-radius: ${round}px; padding: ${pad}px"`);
     }
+  },
+
+  /** Another picture in three clicks, on a landing page and a deck: no typing,
+   * no scroll, no dialog. It is the one that shows, in the preview and after
+   * Save, whatever else the page names for that place. */
+  async pictures(s) {
+    s.addPictures('logo.png', 'assets/ảnh trà 1.png', 'mug.png');
+    const img = '<picture><source srcset="big.webp" sizes="100vw"><img id="pic" src="logo.png" srcset="logo.png 1x, big.png 2x" sizes="100vw" alt="Logo" width="90" height="60"></picture><p id="after">After it.</p>';
+    const landing = LANDING.replace('</section>\n</body>', `${img}</section>\n</body>`);
+    const deck = SLIDES.replace('<h2>Part</h2>', img);
+    await s.wide();
+    await s.edit();
+    const now = () => s.frame.locator('#pic').evaluate((e) => ({ src: e.getAttribute('src'), shows: decodeURIComponent(new URL(e.currentSrc).pathname.split('/').pop()), width: e.naturalWidth, others: document.querySelectorAll('[srcset]').length }));
+    for (const [name, page, path, url] of [
+      ['index.html', landing, 'assets/ảnh trà 1.png', `assets/${encodeURIComponent('ảnh trà 1.png')}`],
+      ['deck.html', deck, 'mug.png', 'mug.png'],
+    ]) {
+      await s.show(page, name);
+      await s.wide();
+      const strip = () => s.id('manual-edit-panel').evaluate((e) => e.getBoundingClientRect().height);
+      const place = () => s.frame.locator('#pic').evaluate((e) => e.getBoundingClientRect().top);
+      await s.frame.locator('#pic').click(); // 1
+      await s.picked('img');
+      await s.picture('logo.png').and(s.page.locator('[aria-checked="true"]')).waitFor();
+      const [high, top, before, wrote] = [await strip(), await place(), s.file(name), s.writes.length];
+      const button = await s.picture(path).boundingBox();
+      const row = await s.id('manual-pictures').boundingBox();
+      assert.ok(button.x + button.width <= row.x + row.width, `${path} is out of the row`);
+      // The pointer rests on it: it shows, and is no change.
+      await s.picture(path).hover();
+      await until(async () => (await now()).src === url || now(), 'the preview');
+      await until(async () => (await now()).width === 1 || now(), 'the picture shows');
+      assert.deepEqual(await now(), { src: url, shows: path.split('/').pop(), width: 1, others: 0 }, 'another one of the page shows');
+      assert.deepEqual([await strip(), await place(), await s.changes(), s.writes.length], [high, top, 0, wrote], 'a preview changed something');
+      await s.id('tool-close').hover();
+      await until(async () => (await now()).others === 2 || now(), 'the page back');
+      assert.equal((await now()).src, 'logo.png');
+      await s.picture(path).click(); // 2
+      await until(async () => (await s.changes()) === 1 || s.changes(), 'one change');
+      await s.id('tool-close').hover();
+      await sleep(150);
+      assert.equal((await now()).src, url, 'the one chosen went with the preview');
+      assert.equal(s.file(name), before, 'written before Save');
+      await s.id('manual-save').click(); // 3
+      const want = page.replace('<source srcset="big.webp" sizes="100vw">', '<source>')
+        .replace('src="logo.png" srcset="logo.png 1x, big.png 2x" sizes="100vw"', `src="${url}"`);
+      await until(async () => s.file(name) === want || s.file(name), 'the source');
+      assert.equal((await now()).src, url, 'the old one shows until the page loads again');
+      await s.settled();
+      await until(async () => (await now()).width === 1 || now(), 'it shows after Save');
+      assert.equal((await now()).shows, path.split('/').pop());
+      // Undo gives all of it back.
+      await s.id('manual-undo').click();
+      await until(async () => s.file(name) === page || s.file(name), 'the source of before');
+      await s.settled();
+      await until(async () => (await now()).others === 2 || now(), 'the page of before');
+      assert.equal((await now()).src, 'logo.png');
+    }
+  },
+
+  /** By the keyboard, and what puts a picture not chosen, or not saved, away:
+   * it never stays on another element, in another file or after Edit. */
+  async pictureleft(s) {
+    s.addPictures('logo.png', 'mug.png', 'cup.png');
+    const page = (h = 'Tea house') => LANDING.replace('Tea house', h).replace('</section>\n</body>', '<img id="pic" src="logo.png" alt="Logo" width="90" height="60"><img id="two" src="cup.png" alt="Cup" width="90" height="60"></section>\n</body>');
+    await s.show(page());
+    await s.wide();
+    await s.edit();
+    const srcs = () => s.frame.locator('#pic').evaluate(() => [...document.querySelectorAll('img')].map((e) => e.getAttribute('src')).join());
+    const shows = (want, why) => until(async () => (await srcs()) === want || srcs(), why);
+    await s.pick('#pic', 'img');
+    await s.picture('logo.png').and(s.page.locator('[aria-checked="true"]')).focus();
+    await s.page.keyboard.press('ArrowRight');
+    await shows('mug.png,cup.png', 'the arrow keys show it');
+    assert.equal(await s.changes(), 0);
+    await s.page.keyboard.press('Escape');
+    await shows('logo.png,cup.png', 'Esc puts it back');
+    await s.picked('img');
+    // The focus is on the one in use again.
+    await s.page.keyboard.press('ArrowRight');
+    await shows('mug.png,cup.png', 'the arrow keys again');
+    await s.page.keyboard.press('ArrowRight');
+    await shows('cup.png,cup.png', 'the next one');
+    await s.page.keyboard.press('Enter');
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'Enter chooses');
+    // Another element: the first keeps its change, a preview goes on its own.
+    await s.pick('#two', 'img');
+    await shows('cup.png,cup.png', 'the one chosen stays');
+    await s.picture('mug.png').hover();
+    await shows('cup.png,mug.png', 'a preview on the second');
+    await s.pick('#title', 'h1');
+    await shows('cup.png,cup.png', 'no preview left on it');
+    // An agent writes the page while one shows: the change stays, no preview.
+    await s.pick('#two', 'img');
+    await s.picture('mug.png').hover();
+    await shows('cup.png,mug.png', 'a preview again');
+    s.write('index.html', page('Tea garden'));
+    await s.frame.locator('h1', { hasText: 'Tea garden' }).waitFor();
+    await s.settled();
+    await shows('cup.png,cup.png', 'the change over an agent\'s write');
+    assert.equal(await s.changes(), 1);
+    // Another file and back; edit mode off and on.
+    await s.pick('#two', 'img');
+    await s.picture('mug.png').hover();
+    await shows('cup.png,mug.png', 'one more preview');
+    await s.open('other.html');
+    await s.frame.locator('#pic').waitFor({ state: 'detached' });
+    await s.open('index.html');
+    await s.wide();
+    await shows('cup.png,cup.png', 'back in the file');
+    await s.settled();
+    await s.id('tool-close').click();
+    await s.id('manual-edit-panel').waitFor({ state: 'detached' });
+    await shows('logo.png,cup.png', 'out of Edit the page shows what it has');
+    assert.ok(s.file().includes('src="logo.png"'), 'written');
+    await s.edit();
+    await shows('cup.png,cup.png', 'the change is still there');
+    await s.pick('#title', 'h1');
+    await s.id('manual-save').click();
+    await s.has('<img id="pic" src="cup.png"');
+    await s.settled();
+    // Discard puts the page back.
+    await s.pick('#pic', 'img');
+    await s.picture('mug.png').click();
+    await shows('mug.png,cup.png', 'chosen');
+    await s.id('manual-discard').click();
+    await shows('cup.png,cup.png', 'Discard');
+    assert.equal(await s.changes(), 0);
+    // "before" of the control, and the one in use pressed: no change.
+    await s.picture('mug.png').click();
+    await shows('mug.png,cup.png', 'chosen again');
+    await s.page.locator('[data-control="Picture"]').getByTestId('manual-before').click();
+    await shows('cup.png,cup.png', 'before');
+    await s.picture('cup.png').click();
+    await sleep(200);
+    assert.equal(await s.changes(), 0, 'the one in use counts');
+    assert.equal(await srcs(), 'cup.png,cup.png');
+  },
+
+  /** A picture chosen for a card and not saved, and an agent that writes
+   * another card before it: the page shows it on no other card. Then one
+   * whose element is still told, after a script drew the page again. */
+  async picturemoved(s) {
+    s.addPictures('cup.png', 'mug.png');
+    const card = (n) => `<div class="card"><p>Tea ${n}</p><picture><source srcset="big${n}.webp"><img src="cup.png" alt="Cup" width="90" height="40"></picture></div>`;
+    const page = (list, after = '') => `<!doctype html><html><head><style>.card{padding:6px}</style></head><body><h1 id="title">Cards ${list.join('')}</h1><main>${list.map(card).join('')}</main>${after}</body></html>`;
+    await s.show(page([1, 2, 3]));
+    await s.wide();
+    await s.edit();
+    const seen = () => s.frame.locator('main').evaluate((m) => [...m.children].map((c) => `${c.querySelector('p').textContent.at(-1)}:${c.querySelector('img').getAttribute('src')}:${c.querySelector('source').hasAttribute('srcset')}`).join());
+    const shows = (want, why) => until(async () => (await seen()) === want || seen(), why);
+    await s.pick('main > :nth-child(2) img', 'img');
+    await s.picture('mug.png').click();
+    await shows('1:cup.png:true,2:mug.png:false,3:cup.png:true', 'on the second card');
+    await s.pick('#title', 'h1');
+    // Not next to it: the text of the page changed, and it is still that card.
+    s.write('index.html', page([1, 2, 3], '<p>Hanoi</p>'));
+    await s.frame.locator('p', { hasText: 'Hanoi' }).waitFor();
+    await s.settled();
+    await shows('1:cup.png:true,2:mug.png:false,3:cup.png:true', 'on it over a change below it');
+    // Two before it and one after: its place is another card's.
+    s.write('index.html', page([4, 1, 2, 3, 5], '<p>Hue</p>'));
+    await s.frame.locator('p', { hasText: 'Hue' }).waitFor();
+    await s.settled();
+    await sleep(300);
+    await shows('4:cup.png:true,1:cup.png:true,2:cup.png:true,3:cup.png:true,5:cup.png:true', 'on none');
+    assert.equal(await s.changes(), 1, 'the change is not lost with no word of it');
+    assert.ok(!s.file().includes('mug.png'));
+    // While a script draws the cards again, one shown on a card is no other's.
+    await s.show(page([6, 7], '<script>window.draw=()=>{const m=document.querySelector("main");m.innerHTML=m.innerHTML};draw()</script>').replace(/(Tea 7.*?alt="Cup)"/, '$1 7"'));
+    if (await s.changes()) await s.id('manual-discard').click();
+    await s.pick('main > :nth-child(2) img', 'img');
+    await s.picture('mug.png').hover();
+    await shows('6:cup.png:true,7:mug.png:false', 'a preview on a card a script drew');
+    await s.id('tool-close').hover();
+    await shows('6:cup.png:true,7:cup.png:true', 'and back');
+    await s.picture('mug.png').click();
+    // The picture is the app's, not the script's: it is still that element.
+    await s.pick('#title', 'h1');
+    await s.pick('main > :nth-child(2) img', 'img');
+    await s.id('manual-pictures').waitFor();
+    assert.equal(await s.changes(), 1);
+    await s.id('manual-save').click();
+    await s.has('<p>Tea 7</p><picture><source><img src="mug.png" alt="Cup 7"');
+    assert.ok(s.file().includes('<source srcset="big6.webp"><img src="cup.png"'), 'the first card');
+  },
+
+  /** No picture, one, and 200 with names of all kinds, for a page in a folder:
+   * all can be had, and those out of view are not loaded. */
+  async picturelist(s) {
+    const page = (src = 'none.png') => LANDING.replace('</section>\n</body>', `<img id="pic" src="${src}" alt="Logo" width="90" height="60"></section>\n</body>`);
+    await s.show(page());
+    await s.wide();
+    await s.edit();
+    await s.pick('#pic', 'img');
+    await s.id('manual-upload').waitFor();
+    assert.equal(await s.id('manual-picture').count(), 0);
+    s.addPictures('assets/ấm trà số 1 (đen) 50%.png');
+    await s.id('manual-picture').waitFor();
+    assert.equal(await s.id('manual-picture').getAttribute('tabindex'), '0', 'Tab goes past it');
+    assert.equal(await s.id('manual-picture').getAttribute('aria-label'), 'ấm trà số 1 (đen) 50%.png');
+    // In a folder: the way to the picture is from the page.
+    const asked = new Set();
+    s.page.on('request', (r) => { if (/\/pic\/n\d+\.png/.test(r.url())) asked.add(r.url()); });
+    s.addPictures(...Array.from({ length: 198 }, (_, i) => `pic/n${i}.png`));
+    s.addPictures('pages/y.png'); // its folder too
+    s.write('pages/x.html', page('../pic/n120.png?v=1').replace('Tea house', 'In a folder'));
+    await s.id('show-files').click();
+    await s.page.locator('[data-testid="folder-row"][data-path="pages"]').click();
+    await s.open('pages/x.html');
+    await s.frame.locator('h1', { hasText: 'In a folder' }).waitFor();
+    await s.settled();
+    await s.wide();
+    await s.pick('#pic', 'img');
+    await until(async () => (await s.id('manual-picture').count()) === 200 || s.id('manual-picture').count(), 'all of them');
+    assert.equal(await s.id('manual-picture').first().getAttribute('data-path'), 'pic/n120.png', 'the one in use is not the first');
+    await until(async () => (await s.id('manual-picture').first().locator('img').evaluate((e) => e.naturalWidth)) === 1, 'the first is drawn');
+    await sleep(400);
+    assert.ok(asked.size < 40, `${asked.size} pictures loaded`);
+    // The keys reach those out of view too, and one uploaded comes into view.
+    await s.id('manual-picture').first().focus();
+    await s.page.keyboard.press('End');
+    await until(async () => (await s.id('manual-picture').last().locator('img').evaluate((e) => e.naturalWidth).catch(() => 0)) === 1, 'the last is drawn');
+    await s.page.keyboard.press('Escape');
+    await s.id('manual-image-input').setInputFiles({ name: 'mark.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>') });
+    await s.has('mark.svg"', 'pages/x.html');
+    const own = s.picture('assets/mark.svg').and(s.page.locator('[aria-checked="true"]'));
+    await own.waitFor();
+    await until(async () => {
+      const [at, row] = [await own.boundingBox(), await s.id('manual-pictures').boundingBox()];
+      return (at.x >= row.x - 1 && at.x < row.x + row.width - 8) || JSON.stringify([at, row]);
+    }, 'the one uploaded in view');
+    await s.settled();
+    const last = s.picture('assets/ấm trà số 1 (đen) 50%.png');
+    await last.click();
+    const url = `../assets/${encodeURIComponent('ấm trà số 1 (đen) 50%.png').replaceAll('(', '%28').replaceAll(')', '%29')}`;
+    await until(async () => (await s.frame.locator('#pic').evaluate((e) => `${e.getAttribute('src')} ${e.naturalWidth}`)) === `${url} 1` || s.frame.locator('#pic').getAttribute('src'), 'it shows');
+    await s.id('manual-save').click();
+    await s.has(`src="${url}"`, 'pages/x.html');
+    await s.settled();
+    await until(async () => (await s.frame.locator('#pic').evaluate((e) => e.naturalWidth)) === 1, 'it shows after Save');
   },
 
   /** The variables are in a file, late: the colour in use is there meanwhile,
@@ -1703,7 +2277,7 @@ Element.prototype.getBoundingClientRect = function () {
     // A picture or a box has no text of its own: no typing.
     await s.frame.locator('#pic').dblclick();
     await s.picked('img');
-    await s.id('manual-src').waitFor();
+    await s.id('manual-pictures').waitFor();
     assert.equal(await s.frame.locator('[contenteditable]').count(), 0, 'typing in a picture');
     assert.equal(s.writes.length, 3);
   },
@@ -2714,7 +3288,7 @@ Element.prototype.getBoundingClientRect = function () {
     await sleep(400);
     assert.equal(s.writes.length, 0, 'written to another element');
     await s.pick('#pic', 'img');
-    assert.equal(await s.id('manual-src').inputValue(), 'assets/new.png');
+    assert.equal(await s.id('manual-pictures').getAttribute('data-src'), 'assets/new.png');
     await s.id('manual-save').click();
     await s.has('src="assets/new.png"');
     await s.frame.locator('#pic[src="assets/new.png"]').waitFor({ state: 'attached' });
@@ -2904,6 +3478,7 @@ Object.assign(CASES, {
   /** Whatever a script does (#704, #705): the text, the style and the image
    * written are those of the card pressed, or nothing is; then Undo. */
   async scripts(s) {
+    s.addPictures('mug.png');
     await s.edit();
     const said = s.id('manual-not-in-source');
     for (const [kind, { js, gone = [], button = 'button', image: img = 'img' }] of Object.entries(SCRIPTS)) {
@@ -2962,7 +3537,7 @@ Object.assign(CASES, {
         out.image = await refused('the image');
       } else {
         await s.picked('img');
-        await s.id('manual-src').fill('mug.png');
+        await s.picture('mug.png').click();
         await s.id('manual-save').click();
         await wrote(second('cup.png', 'mug.png'), 'the image of the second card');
         await undo('the image');
@@ -3158,6 +3733,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
   /** A list with names of its own (`data-od-id`), an image and a link that a
    * script draws again as they were: every edit goes to its element. */
   async redrawn(s) {
+    s.addPictures('mug.png');
     const page = (js) => `<!doctype html><html><head><style>button{user-select:none}</style></head><body><h1>Shop</h1><div id="l">
 <p><button data-od-id="b1">Buy</button></p>
 <p><button data-od-id="b2">Buy</button></p>
@@ -3229,7 +3805,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await undone('the removal');
       if (js === ORDER) continue;
       await s.pick('#l img', 'img');
-      await s.id('manual-src').fill('mug.png');
+      await s.picture('mug.png').click();
       await s.id('manual-save').click();
       await wrote(now('tea.png', 'mug.png'), 'the image');
       await undone('the image');
@@ -3362,7 +3938,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await fresh();
     await again();
     await s.pick('#l p:first-child', 'p');
-    assert.match(await s.id('manual-element').getAttribute('title'), /p:nth-of-type\(1\)$/);
+    assert.match(await s.id('manual-element').getAttribute('data-selector'), /p:nth-of-type\(1\)$/);
   },
 
   /** With no script, a press on each element reads the one it read before
@@ -3564,7 +4140,7 @@ Object.assign(CASES, {
       ['sec', 'Section', 'Background,SpaceAbove,SpaceBelow,Align', near],
     ]) {
       await s.frame.locator(`#${id}`).click(at);
-      const seen = async () => `${await s.page.locator('.strip-kind').innerText()}: ${(await s.id('manual-control').evaluateAll((l) => l.map((c) => c.dataset.control))).join()}`;
+      const seen = async () => `${await s.page.locator('.strip-kind .strip-word').innerText()}: ${(await s.id('manual-control').evaluateAll((l) => l.map((c) => c.dataset.control))).join()}`;
       await until(async () => (await seen()) === `${name}: ${controls}` || seen(), `the controls of #${id}`);
     }
     // The whole icon, not the path pressed: its colour and size are written
@@ -5460,7 +6036,7 @@ const squeezedNow = () => {
   const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
   const say = (el, what) => out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 30)}" ${what}`);
   const words = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r; };
-  for (const el of document.querySelectorAll('.strip-kind, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
+  for (const el of document.querySelectorAll('.strip-kind .strip-word, .strip-parent .strip-word, .strip-in, .strip-other-words, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
     if (!shown(el)) continue;
     if (el.matches('.warn')) continue; // its words are for a screen reader where there is no room
     if (el.matches('.strip-mobile') && shown(el.querySelector('.ico'))) continue; // so are these, when its icon shows
@@ -5485,6 +6061,8 @@ const squeezedNow = () => {
     items.forEach((el, i) => {
       const r = el.getBoundingClientRect();
       if (r.right - around.right > 1 || around.left - r.left > 1 || r.bottom - around.bottom > 1 || around.top - r.top > 1) say(el, `out of its row by ${Math.round(r.right - around.right)}`);
+      // In a tiny strip the button of the boxes around lies on the word.
+      if (items[i + 1]?.matches('[data-testid="manual-parents"]') && getComputedStyle(items[i + 1].querySelector('.ico')).visibility === 'hidden') return;
       const next = items[i + 1]?.getBoundingClientRect();
       if (next && r.right - next.left > 1 && next.right - r.left > 1) say(el, `over the next by ${Math.round(r.right - next.left)}`);
     });
@@ -5543,6 +6121,63 @@ async function tight(browser, name) {
   await config({ locale: 'en' });
 }
 
+/** The names at the start of the strip, long ones, with Save and Discard beside
+ * them, and the pictures: in the languages with the longest words. */
+async function heads(browser, name) {
+  const wrong = [];
+  const long = 'Fresh green tea from the hills of the north, picked by hand in the early morning';
+  const page = `<!doctype html><html><head><style>body{font:18px system-ui;margin:0}section{padding:20px 40px}.card{padding:16px;border:1px solid #ccc}.in{padding:9px}</style></head><body>
+<section id="part"><h1 id="title">${long}</h1><div class="card" id="card"><h3>${long}</h3><div class="in"><p id="leaf">Leaf.</p><img id="pic" src="logo.png" alt="Logo" width="60" height="40"></div></div></section></body></html>`;
+  // de, ru and hu fit as well: OD_EDIT_LOCALES measures them.
+  for (const [locale, colorScheme] of (process.env.OD_EDIT_LOCALES || 'fr,vi,en').split(',').map((l) => [l, l === 'en' ? 'dark' : 'light'])) {
+    await config({ locale });
+    for (const [width, height, files] of [[1360, 860, false], [900, 600, false], [900, 600, true]]) {
+      const s = await studio(browser, { width, height, colorScheme });
+      const at = `${name} ${locale} ${width}x${height}${files ? ' beside the files' : ''}`;
+      s.addPictures('logo.png', 'a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png');
+      s.write('index.html', page);
+      await s.frame.locator('#leaf').waitFor();
+      await s.settled();
+      if (!files) await s.wide();
+      await s.edit();
+      for (const [selector, tag, press] of [['#leaf', 'p'], ['#pic', 'img'], ['#card', 'div', { position: { x: 3, y: 3 } }], ['#part', 'section', { position: { x: 3, y: 3 } }]]) {
+        await s.frame.locator(selector).click(press);
+        await s.picked(tag);
+        await s.id('manual-controls').waitFor();
+        await until(async () => (await s.id('manual-parent').count()) > 0 || tag === 'section', 'its boxes');
+        const look = async (state) => {
+          wrong.push(...[...await squeezed(s.page), ...await cut(s.page)].map((w) => `${at} ${selector}, ${state}: ${w}`));
+          const high = Math.round((await s.id('tool-panel').boundingBox()).height);
+          if (high !== (width === 900 ? 199 : 134)) wrong.push(`${at} ${selector}, ${state}: ${high} px high`);
+          await s.page.screenshot({ path: `${OUT}edit-names-${name}-${locale}-${colorScheme}-${width}${files ? '-files' : ''}-${tag}-${state}.png` });
+        };
+        await look('as it is');
+        // Cut on the screen, whole for the pointer and a screen reader.
+        const full = await s.page.locator('.strip-kind, .strip-parent').evaluateAll((l) => l.filter((e) => e.offsetWidth).map((e) => [e.title, e.textContent]));
+        for (const [title, text] of full) assert.equal(title, text, `${at}: a name cut with no way to read it`);
+        if (!files) assert.ok(full.some(([title]) => title.endsWith(long)), `${at}: ${JSON.stringify(full)}`);
+        if (files && selector === '#leaf') {
+          // No room for them in the row: each is in the menu.
+          await s.id('manual-parents').click();
+          const menu = await s.id('manual-other-parent').evaluateAll((l) => l.filter((e) => e.offsetWidth).map((e) => e.title));
+          assert.deepEqual(menu.filter((t) => t.endsWith(long)).length, 2, `${at}: ${menu}`);
+          assert.deepEqual(await cut(s.page, '[data-testid="manual-parents-menu"]'), [], `${at}: its menu`);
+          await s.page.keyboard.press('Escape');
+        }
+        if (tag !== 'img') {
+          await s.id('manual-more-background-color').or(s.id('manual-more-color')).first().waitFor();
+          await s.style('letter-spacing', '1px');
+          await until(async () => (await s.changes()) > 0, 'a change');
+          await look('changed');
+        }
+      }
+      await s.context.close();
+    }
+  }
+  assert.deepEqual(wrong, [], 'not whole');
+  await config({ locale: 'en' });
+}
+
 /** The panel at the default and the smallest window, in both languages. */
 async function looks(browser, name) {
   await tight(browser, name);
@@ -5581,8 +6216,477 @@ async function looks(browser, name) {
   await config({ locale: 'en' });
 }
 
+/** Cards beside each other (#696, part 5). `styles`: the `style` of each;
+ * `more`: other attributes of each. */
+const cardsPage = (styles, { more = '', css = '', inner = (i) => `<h3>Tea ${i + 1}</h3><p>Fresh leaf ${i + 1}.</p>`, end = '' } = {}) => `<!doctype html><html><head><meta charset="utf-8"><style>
+body{font:18px system-ui;margin:24px;background:#eef}.card{box-sizing:border-box;width:240px;padding:12px;background:#ffffff;border:1px solid #ccc}h3,p{margin:0}#sec{padding:28px 40px 60px;background:#dde}${css}
+</style></head><body>
+<h1>Shop</h1><div id="row">
+${styles.map((style, i) => `<div class="card"${more}${style ? ` style="${style}"` : ''}>${inner(i)}</div>`).join('\n')}
+</div>
+<section id="sec"><h2>Part</h2><p>In it.</p></section>${end}
+</body></html>`;
+/** On the space of the card, not on its title, at any zoom. */
+const EDGE = { position: { x: 1.5, y: 1.5 } };
+/** Picks the card `at`, and waits for "This card / All". */
+const pickCard = async (s, at, of = 3) => {
+  await s.frame.locator('.card').nth(at).click(EDGE);
+  await s.picked('div');
+  await until(async () => (await s.frame.locator('.card').nth(at).evaluate((e, n) => { try { return e.matches(n); } catch { return false; } }, await s.id('manual-element').getAttribute('data-selector'))) || s.id('manual-element').getAttribute('data-selector'), `the card ${at} picked`);
+  if (of) await s.page.locator(`[data-testid="manual-cards"][data-count="${of}"]`).waitFor();
+};
+const cardsHave = async (s, prop, want) => until(async () => {
+  const now = await s.frame.locator('.card').evaluateAll((l, p) => l.map((e) => getComputedStyle(e).getPropertyValue(p)), prop).catch((e) => [e.message]);
+  return JSON.stringify(now) === JSON.stringify(want) || JSON.stringify(now);
+}, `${prop} of the cards: ${want}`);
+const dashed = (s) => s.frame.locator('body').evaluate(() => [...document.querySelectorAll('[data-od-bridge-ui]')].filter((b) => b.style.display === 'block' && b.style.borderStyle === 'dashed').length);
+const allCards = async (s, of = 3) => {
+  await s.id('manual-cards-all').click();
+  await until(async () => (await dashed(s)) === of - 1 || dashed(s), 'the other cards outlined');
+};
+/** The edits of the last Save. */
+const lastEdits = (s) => s.writes.at(-1).edits;
+/** The handles of the space on the page, by side. */
+const spaceParts = (s) => s.frame.locator('body').evaluate(() => Object.fromEntries(['top', 'bottom'].map((side) => {
+  const handle = document.querySelector(`[data-od-space=${side}]`);
+  if (!handle || handle.style.display === 'none') return [side, null];
+  const [label, band] = [handle.previousElementSibling, handle.previousElementSibling.previousElementSibling];
+  const r = (e) => { const b = e.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
+  return [side, { handle: r(handle), band: r(band), label: label.textContent, changing: band.dataset.odChanging }];
+})));
+
+Object.assign(CASES, {
+  /** Three cards with other spaces: "Mixed", one change for all, "before"
+   * gives each its own back; one Save, one Undo. A preview is in none of
+   * them. */
+  async cards(s) {
+    const page = cardsPage(['padding: 8px', 'padding: 16px', 'padding: 24px']);
+    await s.show(page.replace('<h1>Shop', '<h1>Tea shop'));
+    const source = s.file();
+    await s.edit();
+    await s.pick('h1', 'h1');
+    assert.equal(await s.id('manual-cards').count(), 0, 'a title has no cards');
+    await pickCard(s, 1);
+    // Beside the open files in few words, else in full.
+    assert.deepEqual(await s.id('manual-cards').getByRole('radio').allInnerTexts(), ['One', 'All 3']);
+    await s.wide();
+    await until(async () => (await s.id('manual-cards').getByRole('radio').allInnerTexts()).join() === 'This card,All 3', 'the words in full');
+    assert.equal(await s.size('padding'), '16 px');
+    assert.equal(await dashed(s), 0);
+    await allCards(s);
+    await until(async () => (await s.size('padding')) === 'Mixed' || s.size('padding'), '"Mixed"');
+    assert.equal(await s.ruler('padding').getAttribute('aria-valuetext'), 'Mixed: 8, 16, 24');
+    assert.equal(await s.ruler('padding').locator('.ruler-dot').count(), 3, 'a dot for each');
+    assert.equal(await s.ruler('padding').locator('.ruler-handle').count(), 0);
+    assert.equal(await s.changes(), 0, 'the choice alone is no change');
+    // Shown on all three while it is dragged, and nowhere else.
+    await s.drag('padding', 32, true);
+    await cardsHave(s, 'padding-left', ['32px', '32px', '32px']);
+    assert.equal(await s.changes(), 0, 'a preview counted');
+    assert.ok(await s.id('manual-undo').isDisabled(), 'a preview in Undo');
+    assert.equal(s.file(), source, 'a preview in the source');
+    await s.page.keyboard.press('Escape');
+    await cardsHave(s, 'padding-left', ['8px', '16px', '24px']);
+    await s.page.mouse.up();
+    assert.equal(await s.changes(), 0);
+    await s.drag('padding', 32);
+    await cardsHave(s, 'padding-left', ['32px', '32px', '32px']);
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'one change for the three');
+    assert.equal(await s.size('padding'), '32 px');
+    assert.deepEqual(s.errors, []);
+    await s.page.locator('[data-control=InnerSpace]').getByTestId('manual-before').click();
+    await cardsHave(s, 'padding-left', ['8px', '16px', '24px']);
+    assert.equal(await s.changes(), 0);
+    assert.equal(await s.size('padding'), 'Mixed');
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    const before = s.writes.length;
+    await s.id('manual-save').click();
+    await s.has(source.replace(/padding: (8|16|24)px/g, 'padding: 20px'));
+    assert.equal(s.writes.length, before + 1, 'one write');
+    assert.equal(lastEdits(s).length, 3);
+    for (const e of lastEdits(s)) assert.ok(e.expectPlace, `no place sent: ${JSON.stringify(e)}`);
+    await s.settled();
+    // "All" stays, and one Undo takes all three back.
+    assert.equal(await s.id('manual-cards-all').getAttribute('aria-checked'), 'true');
+    await s.id('manual-undo').click();
+    await until(async () => s.file() === source || s.file(), 'one Undo for the three');
+    await cardsHave(s, 'padding-left', ['8px', '16px', '24px']);
+    // Another element: "This card" again.
+    await s.pick('h1', 'h1');
+    assert.equal(await dashed(s), 0, 'outlines left');
+    await pickCard(s, 0);
+    assert.equal(await s.id('manual-cards-one').getAttribute('aria-checked'), 'true');
+  },
+
+  /** "This card" and "All" with changes that are not saved: none is lost; by
+   * the keyboard; the way of Tab. */
+  async cardswitch(s) {
+    await s.show(cardsPage(['', '', '']).replace('<h1>Shop', '<h1>Switch'));
+    const source = s.file();
+    await s.edit();
+    await pickCard(s, 1);
+    await s.slide('padding', 16);
+    await cardsHave(s, 'padding-left', ['12px', '16px', '12px']);
+    await allCards(s);
+    await cardsHave(s, 'padding-left', ['12px', '16px', '12px']);
+    assert.equal(await s.size('padding'), 'Mixed');
+    await s.slide('border-radius', 8);
+    await cardsHave(s, 'border-top-left-radius', ['8px', '8px', '8px']);
+    await until(async () => (await s.changes()) === 2 || s.changes(), 'the space of one, the corners of three');
+    await s.id('manual-cards-all').focus();
+    await s.page.keyboard.press('ArrowLeft');
+    await until(async () => (await s.focus()) === 'manual-cards-one' || s.focus(), 'the focus goes along');
+    assert.equal(await s.id('manual-cards-one').getAttribute('aria-checked'), 'true');
+    await cardsHave(s, 'border-top-left-radius', ['8px', '8px', '8px']);
+    assert.equal(await s.changes(), 2, 'a change lost by the switch');
+    assert.equal(await s.size('padding'), '16 px');
+    // One of the three goes its own way: a change more.
+    await s.slide('border-radius', 12);
+    await cardsHave(s, 'border-top-left-radius', ['8px', '12px', '8px']);
+    await until(async () => (await s.changes()) === 3 || s.changes(), 'three changes');
+    // Tab: the cards, Undo (nothing to undo), "All properties", Delete …
+    await s.id('manual-cards-one').focus();
+    const way = [];
+    for (let i = 0; i < 6; i++) {
+      await s.page.keyboard.press('Tab');
+      way.push(await s.focus());
+    }
+    if (s.page.context().browser().browserType().name() === 'chromium') {
+      assert.deepEqual(way.slice(0, 5), ['manual-all', 'manual-delete', 'manual-discard', 'manual-save', 'tool-close']);
+    }
+    await s.id('manual-save').click();
+    const styled = (style) => `<div class="card" style="${style}">`;
+    await until(async () => (s.file().match(/<div class="card" style="[^"]*">/g) ?? []).join() === [styled('border-radius: 8px'), styled('border-radius: 12px; padding: 16px'), styled('border-radius: 8px')].join() || s.file(), 'each its own');
+    await s.settled();
+    await s.id('manual-undo').click();
+    await until(async () => s.file() === source || s.file(), 'one Undo');
+    // Discard takes all of them.
+    await s.settled();
+    await allCards(s);
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    await s.id('manual-discard').click();
+    await cardsHave(s, 'padding-left', ['12px', '12px', '12px']);
+    assert.equal(await s.changes(), 0);
+    assert.equal(s.file(), source);
+  },
+
+  /** Cards that read the same, that share a `data-od-id`, and that a script
+   * drew again: each gets its own. One that a script made is not counted. */
+  async cardstwins(s) {
+    const inner = () => '<h3>Tea</h3>';
+    let title = 0;
+    for (const [what, options] of [
+      ['alike', { inner }],
+      ['one name', { inner, more: ' data-od-id="card"' }],
+      ['drawn again', { end: '<script>row.innerHTML = row.innerHTML; row.dataset.done = 1</script>' }],
+      ['one name, drawn again', { more: ' data-od-id="card"', end: '<script>row.innerHTML = row.innerHTML; row.dataset.done = 1</script>' }],
+      ['one made', { end: '<script>row.insertAdjacentHTML("beforeend", \'<div class="card"><h3>New</h3></div>\')</script>' }],
+    ]) {
+      title += 1;
+      await s.show(cardsPage(['', '', ''], options).replace('<h1>Shop', `<h1>Page ${title}`));
+      const source = s.file();
+      if (title === 1) await s.edit();
+      await pickCard(s, 2);
+      await allCards(s);
+      await s.slide('padding', 20);
+      const more = what === 'one made' ? ['12px'] : [];
+      await cardsHave(s, 'padding-left', ['20px', '20px', '20px', ...more]);
+      await until(async () => (await s.changes()) === 1 || s.changes(), `${what}: one change`);
+      await s.id('manual-save').click();
+      const more2 = options.more ?? '';
+      const want = source.split('\n').map((l) => (l.startsWith(`<div class="card"${more2}>`) ? l.replace(`<div class="card"${more2}>`, `<div class="card"${more2} style="padding: 20px">`) : l)).join('\n');
+      await until(async () => s.file() === want || s.file(), `${what}: written to each`);
+      for (const e of lastEdits(s)) assert.ok(e.expectPlace, `${what}: no place sent`);
+      await s.settled();
+      // One of them alone.
+      await s.id('manual-cards-one').click();
+      await s.slide('padding', 24);
+      await s.id('manual-save').click();
+      const lines = want.split('\n');
+      const last = lines.findLastIndex((l) => l.startsWith('<div class="card"'));
+      lines[last] = lines[last].replace('20px', '24px');
+      await until(async () => s.file() === lines.join('\n') || s.file(), `${what}: the third alone`);
+      await s.settled();
+    }
+  },
+
+  /** An agent changes, or takes out, one of the three before Save: said, and
+   * the others are written. A Save that comes before the app knows is
+   * refused whole. */
+  async cardsagent(s) {
+    const source = cardsPage(['', '', '']).replace('<h1>Shop', '<h1>Agent');
+    await s.show(source);
+    await s.edit();
+    await pickCard(s, 0);
+    await allCards(s);
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    const theirs = source.replace('Fresh leaf 2.', 'Black leaf 2.');
+    s.write('index.html', theirs);
+    await s.frame.locator('.card', { hasText: 'Black leaf 2.' }).waitFor();
+    await s.settled();
+    await cardsHave(s, 'padding-left', ['20px', '12px', '20px']);
+    await s.id('tool-status').filter({ hasText: '1' }).waitFor();
+    assert.equal(await s.changes(), 1);
+    await until(async () => (await s.size('padding')) === 'Mixed' || s.size('padding'), 'they differ now');
+    await s.id('manual-save').click();
+    const pad = (page, ...at) => { let i = 0; return page.replace(/<div class="card">/g, (m) => (at.includes(i++) ? '<div class="card" style="padding: 20px">' : m)); };
+    await until(async () => s.file() === pad(theirs, 0, 2) || s.file(), 'the two that are still the same');
+    await s.settled();
+    // The second goes while all are chosen.
+    s.write('index.html', source);
+    await s.frame.locator('.card', { hasText: 'Fresh leaf 2.' }).waitFor();
+    await s.settled();
+    await s.page.locator('[data-testid="manual-cards"][data-count="3"]').waitFor();
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    const gone = source.replace(/<div class="card"><h3>Tea 2.*\n/, '');
+    s.write('index.html', gone);
+    await until(async () => (await s.frame.locator('.card').count()) === 2, 'two cards');
+    await s.settled();
+    await s.page.locator('[data-testid="manual-cards"][data-count="2"]').waitFor();
+    // The third is called as the second was, and nothing proves which it is.
+    await cardsHave(s, 'padding-left', ['20px', '12px']);
+    await s.id('tool-status').filter({ hasText: '1' }).waitFor();
+    await s.id('manual-save').click();
+    await until(async () => s.file() === pad(gone, 0) || s.file(), 'the first alone');
+    await s.settled();
+    // The app does not know yet: nothing is written, and it says so.
+    s.write('index.html', source);
+    await s.frame.locator('.card', { hasText: 'Fresh leaf 2.' }).waitFor();
+    await s.settled();
+    await s.page.locator('[data-testid="manual-cards"][data-count="3"]').waitFor();
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    let after;
+    await s.page.route(/\/source-edits$/, async (route) => {
+      after = theirs;
+      s.write('index.html', theirs);
+      await route.fallback();
+    }, { times: 1 });
+    await s.id('manual-save').click();
+    await until(async () => !!after, 'the agent was first');
+    await s.id('manual-error').or(s.id('tool-status')).first().waitFor();
+    assert.equal(s.file(), theirs, 'something was written');
+    assert.equal(await s.id('manual-saved').count(), 0, '"Saved" was said');
+  },
+
+  /** The card picked is deleted, and one taken out by a script, while "All" is
+   * chosen: what was tried on the others stays theirs. */
+  async cardsgone(s) {
+    const source = cardsPage(['', '', '']).replace('<h1>Shop', '<h1>Gone');
+    await s.show(source);
+    await s.edit();
+    await pickCard(s, 1);
+    await allCards(s);
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    await s.id('manual-delete').click();
+    await until(async () => (await s.frame.locator('.card').count()) === 2, 'the card gone');
+    await s.settled();
+    await cardsHave(s, 'padding-left', ['20px', '20px']);
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'the two others');
+    await s.id('manual-save').click();
+    const gone = source.replace(/<div class="card"><h3>Tea 2.*\n/, '');
+    await until(async () => s.file().replace('\n\n', '\n') === gone.replaceAll('<div class="card">', '<div class="card" style="padding: 20px">') || s.file(), 'written to the two');
+    await s.settled();
+    await pickCard(s, 0, 2);
+    await allCards(s, 2);
+    // By a script, with no load: said at the next change.
+    await s.frame.locator('body').evaluate(() => document.querySelectorAll('.card')[1].remove());
+    await s.slide('padding', 24);
+    await until(async () => (await s.css('.card', 'padding-left')) === '24px', 'the one left');
+    await s.id('tool-status').waitFor();
+    const now = s.file();
+    await s.id('manual-save').click();
+    await until(async () => s.file() === now.replace('padding: 20px', 'padding: 24px') || s.file(), 'the first alone');
+  },
+
+  /** Colours that differ: "Mixed", no swatch checked, a dot at each; one with
+   * a gradient, one with `!important`. */
+  async cardcolours(s) {
+    const page = cardsPage(['background: #ffffff', 'background: #ffcc00', 'background: linear-gradient(red, blue)']).replace('<h1>Shop', '<h1>Colours');
+    await s.show(page);
+    await s.edit();
+    await s.wide();
+    await pickCard(s, 0);
+    const bg = 'background-color';
+    await s.id(`manual-colors-${bg}`).locator('[role=radio][aria-checked=true]').waitFor();
+    await allCards(s);
+    await s.id(`manual-mixed-${bg}`).getByText('Mixed', { exact: true }).waitFor();
+    assert.equal(await s.checked(bg), '', 'a swatch checked');
+    const dots = () => s.id(`manual-colors-${bg}`).locator('.in-use').count();
+    assert.equal(await dots(), 3, 'white, yellow and the gradient');
+    // Resting on one shows it on all; none keeps its gradient over it.
+    const pick = s.id(`manual-colors-${bg}`).locator('[data-testid="manual-color-background-color"].in-use').first();
+    const box = await pick.boundingBox();
+    await s.page.mouse.move(box.x + 6, box.y + 6);
+    await s.page.mouse.move(box.x + 9, box.y + 9);
+    await cardsHave(s, 'background-image', ['none', 'none', 'none']);
+    assert.equal(await s.changes(), 0, 'a preview counted');
+    await s.page.mouse.move(5, 5);
+    await until(async () => (await s.css('.card >> nth=2', 'background-image')).startsWith('linear') , 'the gradient back');
+    await pick.click();
+    await cardsHave(s, 'background-image', ['none', 'none', 'none']);
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'one change');
+    assert.equal(await dots(), 0, 'dots left');
+    assert.notEqual(await s.checked(bg), '');
+    await s.page.locator('[data-control=Background]').getByTestId('manual-before').click();
+    await cardsHave(s, bg, ['rgb(255, 255, 255)', 'rgb(255, 204, 0)', 'rgba(0, 0, 0, 0)']);
+    assert.ok((await s.css('.card >> nth=2', 'background-image')).startsWith('linear'), 'the gradient lost');
+    assert.equal(await s.changes(), 0);
+    assert.equal(s.file(), page);
+    // One that keeps its own: said, and forced on that one alone.
+    await s.show(cardsPage(['', '', ''], { css: '.card:nth-child(2){padding:12px!important}' }).replace('<h1>Shop', '<h1>Strong'));
+    await pickCard(s, 0);
+    await allCards(s);
+    await s.slide('padding', 13).catch(() => {});
+    await s.id('manual-not-changed').waitFor();
+    await s.id('manual-change-it').click();
+    await s.id('manual-not-changed').waitFor({ state: 'detached' });
+    await until(async () => new Set(await s.frame.locator('.card').evaluateAll((l) => l.map((e) => getComputedStyle(e).paddingLeft))).size === 1, 'all three follow');
+    await s.id('manual-save').click();
+    await until(async () => (s.file().match(/style="padding: [\d.]+px"/g)?.length === 2 && s.file().match(/style="padding: [\d.]+px !important"/g)?.length === 1) || s.file(), 'forced where it is needed');
+  },
+
+  /** The space above and below a section by the handles on the page. */
+  async handles(s) {
+    // 72 px is a size of this page, so it is a mark of the ruler.
+    const source = cardsPage(['', '', ''], { end: '<footer style="padding: 72px 0">Foot</footer>' }).replace('<h1>Shop', '<h1>Handles');
+    await s.show(source);
+    await s.edit();
+    await s.frame.locator('#sec').click(EDGE);
+    await s.picked('section');
+    await until(async () => !!(await spaceParts(s)).bottom, 'the handles');
+    await s.ruler('padding-bottom').locator('.ruler-mark').first().waitFor();
+    let parts = await spaceParts(s);
+    assert.deepEqual([parts.top.label, parts.bottom.label], ['above 28', 'below 60']);
+    assert.deepEqual([parts.top.band.height, parts.bottom.band.height].map(Math.round), [28, 60]);
+    assert.deepEqual([parts.top.changing, parts.bottom.changing], ['false', 'false']);
+    const drag = async (side, by, { up = true, shift = false } = {}) => {
+      const at = s.frame.locator(`[data-od-space=${side}]`);
+      const b = await at.boundingBox();
+      // `by` is in pixels of the page, which is shown smaller.
+      by *= b.width / (await at.evaluate((e) => e.getBoundingClientRect().width));
+      const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+      await s.page.mouse.move(x, y);
+      if (shift) await s.page.keyboard.down('Shift');
+      await s.page.mouse.down();
+      for (let i = 1; i <= 6; i++) await s.page.mouse.move(x, y + (by * i) / 6);
+      if (up) await s.page.mouse.up();
+      if (shift) await s.page.keyboard.up('Shift');
+    };
+    // While it is dragged it is a preview; Esc takes it back.
+    await drag('bottom', 11, { up: false });
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px' || s.css('#sec', 'padding-bottom'), 'the space below shown');
+    parts = await spaceParts(s);
+    assert.deepEqual([parts.top.changing, parts.bottom.changing], ['false', 'true'], 'the band that changes');
+    assert.equal(await s.size('padding-bottom'), '72 px', 'the strip says it too');
+    assert.equal(await s.changes(), 0, 'a preview counted');
+    await s.page.keyboard.press('Escape');
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '60px', 'Esc');
+    await s.page.mouse.move(300, 200);
+    await s.page.mouse.up();
+    await s.picked('section');
+    assert.equal(await s.changes(), 0, 'let go after Esc');
+    // With Shift it does not stop at the mark near to it.
+    await drag('bottom', 15, { up: false, shift: true });
+    await until(async () => { const px = parseFloat(await s.css('#sec', 'padding-bottom')); return (px > 72 && px < 78) || px; }, 'a size between the marks');
+    await s.page.keyboard.press('Escape');
+    await s.page.mouse.up();
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '60px', 'Esc again');
+    await drag('bottom', 11);
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px' || s.css('#sec', 'padding-bottom'), 'the space below');
+    assert.equal(await s.css('#sec', 'padding-top'), '28px', 'the space above moved');
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'one change');
+    parts = await spaceParts(s);
+    assert.deepEqual([parts.top.label, parts.bottom.label], ['above 28', 'below 72']);
+    assert.equal(parts.bottom.changing, 'true', 'the one changed last is darker');
+    // A press alone changes nothing, and picks nothing.
+    await drag('top', 0);
+    await s.picked('section');
+    assert.equal(await s.changes(), 1);
+    await s.id('manual-save').click();
+    await s.has('<section id="sec" style="padding-bottom: 72px">');
+    await s.settled();
+    // Not in the source, nor in a picture of the page; gone with the mode.
+    assert.ok(!/data-od|above|below/.test(s.file()), s.file());
+    await until(async () => !!(await spaceParts(s)).top, 'the handles after a load');
+    // It stops at the marks of the ruler: near to one, on it.
+    const marks = await s.marks('padding-top');
+    const mark = marks.find((m) => m > 40);
+    await drag('top', mark - 28 + 2);
+    await until(async () => (await s.css('#sec', 'padding-top')) === `${mark}px` || s.css('#sec', 'padding-top'), 'the mark near to it');
+    assert.equal(await s.css('#sec', 'padding-bottom'), '72px');
+    await s.pick('h1', 'h1');
+    await until(async () => { const p = await spaceParts(s); return !p.top && !p.bottom; }, 'gone with the section');
+    await s.frame.locator('#sec').click(EDGE);
+    await s.picked('section');
+    await until(async () => !!(await spaceParts(s)).top, 'back with it');
+    await s.id('tool-close').click();
+    await until(async () => { const p = await spaceParts(s); return !p.top && !p.bottom; }, 'gone with Edit');
+    assert.equal(await dashed(s), 0);
+  },
+});
+
+/** The header with the cards in the languages with the longest words, both
+ * windows, and the pictures of the report. */
+async function cardlooks(browser, name) {
+  const wrong = [];
+  const long = 'Fresh green tea from the hills of the north, picked by hand in the early morning';
+  const inner = (i) => `<h3>${i === 1 ? long : `Tea ${i + 1}`}</h3><p>Fresh leaf.</p>`;
+  const page = cardsPage(['background: #ffffff; padding: 8px', 'background: #ffcc00; padding: 16px', 'padding: 24px'], { inner }).replace('<div id="row">', '<section id="row" style="padding: 10px"><h2>The teas of this winter and of the spring</h2><div style="padding: 9px">').replace('</div>\n<section', '</div></section>\n<section');
+  const shots = [['en', 'light'], ['en', 'dark'], ['vi', 'light'], ['vi', 'dark']];
+  const plain = ['de', 'fr', 'ru', 'hu'].map((l) => [l, 'light']);
+  const asked = process.env.OD_EDIT_LOCALES?.split(',');
+  for (const [locale, colorScheme] of [...plain, ...shots].filter(([l]) => !asked || asked.includes(l))) {
+    await config({ locale });
+    for (const [width, height, want, files] of [[1360, 860, 134, true], [900, 600, 199, false], [900, 600, 199, true]]) {
+      const s = await studio(browser, { width, height, colorScheme });
+      const at = `${name} ${locale} ${colorScheme} ${width}x${height}${files ? ' beside the files' : ''}`;
+      s.write('index.html', page);
+      await s.frame.locator('.card').first().waitFor();
+      await s.settled();
+      if (!files) await s.wide();
+      await s.edit();
+      const whole = async (what) => {
+        wrong.push(...[...await squeezed(s.page), ...await cut(s.page)].map((w) => `${at}, ${what}: ${w}`));
+        const high = (await s.id('tool-panel').boundingBox()).height;
+        if (Math.round(high) !== want) wrong.push(`${at}, ${what}: ${high} px high`);
+        const head = await s.page.locator('.strip-head').evaluate((h) => [h.scrollWidth - h.clientWidth, h.scrollHeight - h.clientHeight]);
+        if (head.some((o) => o > 0)) wrong.push(`${at}, ${what}: the header overflows ${head}`);
+        const [cards, undo] = await Promise.all(['manual-cards', 'manual-undo'].map((i) => s.id(i).boundingBox()));
+        if (cards.x + cards.width > undo.x + 1) wrong.push(`${at}, ${what}: the cards are under Undo`);
+      };
+      const shot = (what) => s.page.screenshot({ path: `${OUT}edit-cards-${what}-${name}-${locale}-${colorScheme}-${width}${files ? '-files' : ''}.png` });
+      await pickCard(s, 1);
+      await whole('this card');
+      await allCards(s);
+      await s.id('manual-mixed-background-color').waitFor({ state: 'attached' });
+      await whole('mixed');
+      await shot('mixed');
+      await s.slide('padding', 20);
+      await until(async () => (await s.changes()) === 1, 'a change');
+      await whole('changed');
+      await shot('changed');
+      await s.frame.locator('#sec').click(EDGE);
+      await s.picked('section');
+      await until(async () => !!(await spaceParts(s)).bottom, 'the handles');
+      await s.slide('padding-bottom', 72);
+      await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px', 'the space below');
+      await shot('handles');
+      assert.deepEqual(s.errors, [], `${at}: page errors`);
+      await s.context.close();
+    }
+  }
+  assert.deepEqual(wrong, [], 'not whole');
+  await config({ locale: 'en' });
+}
+
 /** The cases that open their own studio, one engine after the other. */
-const ALONE = { small, strip, counted, made, looks };
+const ALONE = { small, strip, counted, made, looks, heads, cardlooks };
 /** `OD_EDIT_ONLY`: the cases to run, by name; none asked for, all of them. */
 const only = ONLY?.split(',').map((n) => n.trim()).filter(Boolean) ?? [];
 const wanted = (label) => !only.length || only.includes(label);
@@ -5608,7 +6712,7 @@ try {
           log(`${name} ${label} ok ${Date.now() - start} ms${s.at.late ? `, told of a change ${s.at.late} times after a wait for it` : ''}`);
         } catch (e) {
           failed.push(`${name} ${label}: ${e.stack}`);
-          log(`${name} ${label} FAILED`, e.message, `at ${Date.now()}`, JSON.stringify(s?.at));
+          log(`${name} ${label} FAILED`, e.message, `at ${Date.now()}`, JSON.stringify(s?.at), s?.errors.length ? `page errors: ${s.errors.join(' | ').slice(0, 2000)}` : '');
           await s?.page.screenshot({ path: `${OUT}edit-failed-${name}-${label}.png` }).catch(() => {});
         } finally {
           await s?.context.close();

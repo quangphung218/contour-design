@@ -207,6 +207,9 @@ fn after_render(f: impl FnOnce() + 'static) {
 /// as in the WAI-ARIA tabs and radio group patterns. With `select` the
 /// focused item is also picked (a click), so selection follows focus.
 pub fn group_keys(ev: &web_sys::KeyboardEvent, select: bool) {
+    if ev.alt_key() {
+        return; // another command: Alt+Up in Edit
+    }
     let element =
         |t: Option<web_sys::EventTarget>| t.and_then(|t| t.dyn_into::<web_sys::Element>().ok());
     let (Some(group), Some(from)) = (element(ev.current_target()), element(ev.target())) else {
