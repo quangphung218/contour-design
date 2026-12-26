@@ -1298,6 +1298,195 @@ Element.prototype.getBoundingClientRect = function () {
     await s.has('<h2 id="tall" style="font-size: 80px">');
   },
 
+  /** The colour in use pressed right after a pick in the list of layers, with
+   * the pointer never in the page: no change (#724). */
+  async calm(s) {
+    await s.show(LANDING);
+    await s.wide();
+    await s.edit();
+    await s.view('layers');
+    await s.page.locator('[data-testid="manual-layer"]', { hasText: 'Our tea' }).last().click();
+    await s.picked('h2');
+    await s.all(false);
+    await s.swatch('color', 'ink').waitFor();
+    await s.swatch('color', 'ink').click();
+    await sleep(200);
+    assert.equal(await s.changes(), 0, 'the colour in use counts');
+    await s.swatch('color', 'sea').click();
+    await until(async () => (await s.changes()) === 1, 'another one is a change');
+  },
+
+  /** An element that a scroll does not move: its size changed does not scroll
+   * the page behind it (#724). Nor a deck with a picture that sticks out. */
+  async still(s) {
+    const page = LANDING.replace('</style>', '#tall{height:2400px}#buy{position:fixed;left:30px;bottom:24px;font-size:20px;margin:0}#bar{position:sticky;top:0;height:80px;display:flex;align-items:center;background:#fff}#name{font-size:20px;margin:0}</style>')
+      .replace('</body>', '<nav id="bar"><p id="name">Tea house and all of its rooms</p></nav><div id="tall"></div><p id="buy">Buy it</p></body>');
+    await s.show(page);
+    await s.wide();
+    await s.edit();
+    const y = () => s.frame.locator('body').evaluate(() => Math.round(window.scrollY));
+    for (const selector of ['#buy', '#name']) {
+      await s.frame.locator('body').evaluate(() => window.scrollTo(0, 900));
+      await s.pick(selector, 'p');
+      await s.drag('font-size', 60, true);
+      await until(async () => parseFloat(await s.css(selector, 'font-size')) > 40, 'larger');
+      assert.equal(await y(), 900, `${selector}: the page scrolled in a drag`);
+      await s.page.mouse.up();
+      await until(async () => (await s.changes()) === 1, 'chosen');
+      assert.equal(await y(), 900, `${selector}: the page scrolled`);
+      await s.id('manual-discard').click();
+      await until(async () => (await s.changes()) === 0, 'discarded');
+    }
+    const deck = SLIDES.replace('</style>', 'body{overflow:hidden;height:100vh}.slide.active{display:flex;flex-direction:column;justify-content:center}#title{font-size:90px;margin:0}#art{position:absolute;top:60vh;left:20px;width:80px;height:120vh;background:#ccc}</style>')
+      .replace('<h2>Part</h2>', '<h2>Part</h2><i id="art"></i>');
+    await s.show(deck, 'deck.html');
+    await s.pick('#title', 'h1');
+    await s.drag('font-size', 40, true);
+    await until(async () => parseFloat(await s.css('#title', 'font-size')) < 60, 'smaller');
+    assert.equal(await y(), 0, 'the slide moved');
+    await s.page.mouse.up();
+    await until(async () => (await s.changes()) === 1, 'chosen on the slide');
+    assert.equal(await y(), 0, 'the slide moved once it was let go');
+  },
+
+  /** The font menu by the keyboard: Enter twice keeps the font; the one in use
+   * is no change (#724). */
+  async fontkeys(s) {
+    await s.show(LANDING.replace('</style>', '#title{font-family:Georgia,serif}</style>'));
+    await s.edit();
+    for (const [selector, tag] of [['#title', 'h1'], ['.rule', 'p']]) {
+      await s.pick(selector, tag);
+      const font = s.id('manual-style-font-family');
+      const was = await font.getAttribute('data-value');
+      for (let i = 0; i < 3; i++) {
+        await font.focus();
+        await s.page.keyboard.press('Enter');
+        await s.page.keyboard.press('Enter');
+        await sleep(100);
+        if (await s.id('manual-fonts-pop').isVisible()) await s.page.keyboard.press('Escape');
+        await s.id('manual-fonts-pop').waitFor({ state: 'detached' });
+        assert.equal(await font.getAttribute('data-value'), was, 'another font');
+        assert.equal(await s.changes(), 0, 'the font in use counts');
+      }
+      await font.click();
+      await s.page.locator('[data-testid=manual-font][aria-checked=true]').click();
+      await s.id('manual-fonts-pop').waitFor({ state: 'detached' });
+      assert.equal(await s.changes(), 0, 'the font in use pressed counts');
+    }
+  },
+
+  /** A menu of the strip does not cover the text that it changes, at 900×600
+   * too and wherever the text is (#724). Closed, all is where it was. */
+  async clear(s) {
+    const texts = Array.from({ length: 9 }, (_, i) => `<h2 id="t${i}">Our tea ${i}</h2>`).join('');
+    await s.show(LANDING.replace('</style>', 'h2{margin:0;padding:12px 0}#pin{position:fixed;right:40px;bottom:10px}</style>').replace('</body>', `<section>${texts}</section><p id="pin">Open now</p></body>`));
+    await s.edit();
+    for (const [width, height] of [[900, 600], [1360, 860]]) {
+      await s.page.setViewportSize({ width, height });
+      const seen = async (selector) => {
+        const frame = await s.id('preview').boundingBox();
+        const t = await s.frame.locator(selector).evaluate((el) => {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          const b = r.getBoundingClientRect();
+          return { x: b.x, y: b.y, width: b.width, height: b.height, all: innerWidth };
+        });
+        const zoom = frame.width / t.all; // a small window shows the page smaller
+        return { left: frame.x + t.x * zoom, right: frame.x + (t.x + t.width) * zoom, top: frame.y + t.y * zoom, bottom: frame.y + (t.y + t.height) * zoom };
+      };
+      for (const selector of ['#title', '#t0', '#t4', '#t8', '#pin']) {
+        await s.pick(selector, selector === '#title' ? 'h1' : selector === '#pin' ? 'p' : 'h2');
+        for (const [button, menu] of [['manual-style-font-family', 'manual-fonts-pop'], ['manual-more-color', 'manual-colors-pop']]) {
+          await s.id(button).waitFor();
+          const was = JSON.stringify(await seen(selector));
+          await s.id(button).click();
+          await s.id(menu).waitFor();
+          const apart = async () => {
+            const [t, m] = [await seen(selector), await s.id(menu).boundingBox()];
+            return t.right <= m.x || t.left >= m.x + m.width || t.bottom <= m.y || JSON.stringify([t, m]);
+          };
+          await until(async () => (await apart()) === true || apart(), `${width}: ${menu} over ${selector}`);
+          const stage = await s.page.locator('.preview-stage').boundingBox();
+          assert.ok((await seen(selector)).top >= stage.y, `${width}: ${selector} above the view`);
+          await s.page.keyboard.press('Escape');
+          await s.id(menu).waitFor({ state: 'detached' });
+          await until(async () => JSON.stringify(await seen(selector)) === was, 'where it was');
+        }
+      }
+    }
+  },
+
+  /** The handle of a ruler: pressed and let go it changes nothing; the band goes
+   * from what the page has now, after a Save too (#724). */
+  async handle(s) {
+    await s.show(LANDING.replace('</style>', '#title{font-size:46px}</style>'));
+    await s.wide();
+    await s.edit();
+    await s.pick('#title', 'h1');
+    const ruler = s.ruler('font-size');
+    await ruler.locator('.ruler-mark').first().waitFor();
+    const middle = async () => {
+      const b = await ruler.locator('.ruler-handle').boundingBox();
+      return [b.x + b.width / 2, b.y + b.height / 2];
+    };
+    for (const off of [-4, -2, 0, 2, 4]) {
+      const [x, y] = await middle();
+      await s.page.mouse.move(x + off, y);
+      await s.page.mouse.down();
+      await s.page.mouse.move(x + off + 1, y);
+      await sleep(60);
+      await s.page.mouse.up();
+      await sleep(60);
+      assert.deepEqual([await s.css('#title', 'font-size'), await s.changes()], ['46px', 0], `pressed ${off} px from its middle`);
+    }
+    // With Shift a pixel of the pointer is one of the size.
+    const [x, y] = await middle();
+    await s.page.mouse.move(x + 3, y);
+    await s.page.mouse.down();
+    await s.page.keyboard.down('Shift');
+    await s.page.mouse.move(x + 10, y, { steps: 3 });
+    await s.page.mouse.up();
+    await s.page.keyboard.up('Shift');
+    await until(async () => (await s.css('#title', 'font-size')) === '53px' || s.css('#title', 'font-size'), 'seven pixels more');
+    await s.id('manual-save').click();
+    await s.has('font-size: 53px');
+    await s.settled();
+    await s.slide('font-size', 60);
+    const [track, band] = [await ruler.locator('.ruler-track').boundingBox(), await ruler.locator('.ruler-band').boundingBox()];
+    const marks = await s.marks('font-size');
+    const at = (v) => { const i = marks.findIndex((m) => m >= v); return track.x + track.width * (i - 1 + (v - marks[i - 1]) / (marks[i] - marks[i - 1])) / (marks.length - 1); };
+    assert.ok(Math.abs(band.x - at(53)) < 2, `the band starts at ${band.x}, 53 px is at ${at(53)}, 46 px at ${at(46)}`);
+  },
+
+  /** A style sheet later than the app waits: once it is there, the colours and
+   * the sizes are those of the page, with nothing left of before (#724). */
+  async latecss(s) {
+    const css = LANDING.match(/<style>([^]*?)<\/style>/)[1].replace('color:var(--ink)}section', 'color:#223344}section')
+      .replace('#hero h1{color:var(--ink)', '#hero h1{font-size:62px;color:#0a5a8a');
+    // By a script: one in the HTML holds back what Chromium draws or tells.
+    const page = LANDING.replace(/<style>[^]*?<\/style>/, '<style>i{}</style>')
+      .replace('</body>', "<script>const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'look.css'; document.body.append(l);</script></body>");
+    s.write('look.css', css);
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    await s.context.route(/look\.css/, async (route) => {
+      await gate;
+      await route.fallback();
+    });
+    await s.edit();
+    s.write('index.html', page);
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await until(async () => (await s.colors('color')).includes('#000000') || s.colors('color'), 'the colours with no style sheet');
+    await s.ruler('font-size').locator('.ruler-mark').first().waitFor();
+    release();
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(10, 90, 138)', 'the style sheet');
+    await until(async () => (await s.checked('color')) === 'sea' || s.colors('color'), 'its colour chosen');
+    assert.ok(!(await s.colors('color')).includes('#000000'), `black stays: ${await s.colors('color')}`);
+    await until(async () => (await s.marks('font-size')).includes(62) || s.marks('font-size'), 'the marks of the page');
+    assert.equal(await s.size('font-size'), '62 px');
+  },
+
   /** The tasks of #696 in as many clicks as it says, with nothing typed or
    * scrolled: a page and a deck. */
   async clicks(s) {

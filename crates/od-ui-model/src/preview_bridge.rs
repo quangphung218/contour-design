@@ -126,6 +126,43 @@ pub struct Inspected {
     /// nothing else that the user did.
     #[serde(default)]
     pub rest: bool,
+    /// Read with the pointer out of the page and no colour on its way to
+    /// another: no `:hover` in it.
+    #[serde(default)]
+    pub calm: bool,
+}
+
+/// Where an element is in the window of the frame (`od:place`), in its pixels.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Place {
+    /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub el: ElementName,
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Place {
+    /// How far up the frame goes, in its pixels, so that this is above `menu`
+    /// (left, top, right, bottom), which is over the frame. As far as its own
+    /// top stays in view; 0 where the two do not meet.
+    #[must_use]
+    pub fn above(&self, menu: [f64; 4]) -> f64 {
+        const GAP: f64 = 8.0;
+        let [left, top, right, bottom] = menu;
+        let apart = self.right <= left
+            || self.left >= right
+            || self.bottom + GAP <= top
+            || self.top >= bottom;
+        if apart {
+            return 0.0;
+        }
+        (self.bottom + GAP - top).min(self.top - GAP).max(0.0)
+    }
 }
 
 /// The contrast of a text (WCAG), and the least that its size needs.
@@ -143,6 +180,9 @@ pub struct PageColors {
     pub key: Option<String>,
     #[serde(flatten)]
     pub el: ElementName,
+    /// A style sheet is on its way: told once more when it came.
+    #[serde(default)]
+    pub early: bool,
     #[serde(default)]
     pub vars: Vec<ColorVar>,
     /// Those painted.
@@ -182,6 +222,9 @@ pub struct PageSizes {
     pub key: Option<String>,
     #[serde(flatten)]
     pub el: ElementName,
+    /// As in [`PageColors`].
+    #[serde(default)]
+    pub early: bool,
     #[serde(default)]
     pub deck: bool,
     /// By property.
@@ -470,6 +513,8 @@ pub enum BridgeMsg {
     PageColors(PageColors),
     #[serde(rename = "od:page-sizes")]
     PageSizes(PageSizes),
+    #[serde(rename = "od:place")]
+    Place(Place),
     #[serde(rename = "od:inspect-overrides")]
     InspectOverrides {
         #[serde(default)]
@@ -694,6 +739,12 @@ pub fn inspect(el: &ElementName) -> Value {
 #[must_use]
 pub fn page_colors_request(el: &ElementName) -> Value {
     about(el, json!({ "type": "od:page-colors-request" }))
+}
+
+/// Host → bridge: tell where `el` is in the window (`od:place`).
+#[must_use]
+pub fn place_request(el: &ElementName) -> Value {
+    about(el, json!({ "type": "od:place-request" }))
 }
 
 /// Host → bridge: [`inspect`], with the element missing unless it holds

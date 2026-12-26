@@ -9,6 +9,7 @@
 
 use super::api;
 use super::bridge;
+use super::edit_menu::Clear;
 use super::edit_preview::Preview;
 use super::preview_tools::{drop_sent, follow_styles, stepped_overrides, style_edits};
 use super::studio::StudioCtx;
@@ -276,6 +277,8 @@ pub struct Manual {
     pub sizes: RwSignal<Option<Sizes>>,
     /// What the page shows and has not.
     pub preview: Preview,
+    /// Keeps the element picked in sight beside an open menu.
+    pub clear: Clear,
     /// The colours of the project's design system.
     pub design: RwSignal<Option<DesignColors>>,
     pub selected: RwSignal<Option<ElementName>>,
@@ -366,6 +369,7 @@ impl Manual {
             at_rest: StoredValue::new(false),
             sizes: RwSignal::new(None),
             preview: Preview::new(),
+            clear: Clear::new(),
             design: RwSignal::new(None),
             selected: RwSignal::new(None),
             element: RwSignal::new(None),
@@ -647,9 +651,11 @@ impl Manual {
     }
 
     /// The page told its sizes for the element picked, which is `shown`. Once:
-    /// a mark must not move away from under a press.
+    /// a mark must not move away from under a press. But those told before a
+    /// style sheet came are not the page's.
     pub(super) fn sizes_read(self, page: &PageSizes, shown: Option<&Inspected>) {
-        if !self.in_fields(true, &page.el) || self.sizes.with_untracked(Option::is_some) {
+        let known = |s: &Option<Sizes>| s.as_ref().is_some_and(|s| !s.page.early || page.early);
+        if !self.in_fields(true, &page.el) || self.sizes.with_untracked(known) {
             return;
         }
         let first = shown.filter(|i| i.el == page.el).map(|i| {
@@ -691,7 +697,9 @@ impl Manual {
         let mut all = self
             .design
             .with_untracked(|d| page_colors::ordered(page, d.as_ref()));
+        // Told before a style sheet came, they are not those of the page.
         let was = self.colors.get_untracked();
+        let was = was.filter(|w| !w.page.early || page.early);
         if let Some(was) = &was {
             all = page_colors::kept_order(&was.all, all);
         }

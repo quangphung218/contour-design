@@ -27,6 +27,7 @@ mod deck;
 mod doc_view;
 mod edit_colors;
 mod edit_font;
+mod edit_menu;
 mod edit_preview;
 mod edit_ruler;
 mod edit_strip;

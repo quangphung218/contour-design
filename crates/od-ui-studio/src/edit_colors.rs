@@ -398,6 +398,7 @@ pub(super) fn color_field(
                 {icon(Glyph::Add)}
             </button>
             <Show when=move || open.get()>
+                {super::edit_menu::keep_clear(ctx, menu)}
                 <MenuFocus menu=menu on_close=move || {
                     // Esc: what was being typed is not a change.
                     m.typed.set(None);

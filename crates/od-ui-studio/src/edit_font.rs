@@ -14,7 +14,6 @@ use crate::element_name::ElementName;
 use crate::i18n::{T, t};
 use leptos::html::Div;
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
 
 /// Fonts to choose beside those of the page: every computer has them, or one
 /// like them.
@@ -89,8 +88,11 @@ fn font_menu(
 ) -> impl IntoView {
     let m = ctx.tools.manual;
     let menu = NodeRef::<Div>::new();
-    let choose = move |props: &'static [&'static str], value: &str| {
-        refused.set(!try_value(ctx, &el.get_value(), props, value));
+    // The one that the element has is no change.
+    let choose = move |props: &'static [&'static str], value: &str, on: bool| {
+        if !on {
+            refused.set(!try_value(ctx, &el.get_value(), props, value));
+        }
         m.preview.end();
         open.set(false);
     };
@@ -113,7 +115,7 @@ fn font_menu(
                 data-testid=if family { "manual-font" } else { "manual-weight" } data-value=value.get_value()
                 style:font-family=family.then(|| value.get_value())
                 on:mouseenter=move |_| look.run(Look::Enter) on:mousemove=move |_| look.run(Look::Move) on:mouseleave=move |_| look.run(Look::Leave)
-                on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur)) on:click=move |_| value.with_value(|v| choose(props, v))>
+                on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur)) on:click=move |_| value.with_value(|v| choose(props, v, untrack(on)))>
                 <span class="truncate">{name}</span>
             </button>
         }
@@ -133,22 +135,9 @@ fn font_menu(
         choice(ONE_FAMILY, f, name, now, false)
     };
     let known = move || weight.with_untracked(|w| WEIGHTS.iter().any(|(k, _)| k == w));
-    // Opened, the focus is on the font that the element has.
-    Effect::new(move |_| {
-        let Some(menu) = menu.get() else { return };
-        request_animation_frame(move || {
-            let chosen = menu
-                .query_selector("[aria-checked=true]")
-                .ok()
-                .flatten()
-                .and_then(|c| c.dyn_into::<web_sys::HtmlElement>().ok());
-            if let Some(chosen) = chosen {
-                let _ = chosen.focus();
-            }
-        });
-    });
+    super::edit_menu::keep_clear(ctx, menu);
     view! {
-        <MenuFocus menu=menu on_close=move || open.set(false)/>
+        <MenuFocus menu=menu checked=true on_close=move || open.set(false)/>
         <div class="popover up left strip-fonts-pop" role="dialog" aria-label=t(T::PropFont) data-testid="manual-fonts-pop" node_ref=menu>
             <div class="strip-fonts-list" role="radiogroup" aria-label=t(T::PropFont) on:keydown=move |ev| m.preview.arrows(&ev)>
                 <span class="strip-fonts-title">{t(T::EditFontHere)}</span>

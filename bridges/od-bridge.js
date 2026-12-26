@@ -3241,7 +3241,7 @@
     else el.style.removeProperty('transition-property');
   }
 
-  var inspectedAt = null; // the last `od:inspect-result`: { key, selector, el, alike }
+  var inspectedAt = null; // the last `od:inspect-result`: { key, selector, el, alike, bare }
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
   // `again`: after a change the host asked for.
@@ -3252,7 +3252,9 @@
     if (el && text != null && !holdsMatch(el, text)) el = null;
     // Read once for an element: a style tried comes back here at each key.
     var near = !el ? null : again && inspectedAt && inspectedAt.el === el ? inspectedAt.alike : alike(el);
-    inspectedAt = { key: key, selector: selector, el: el, alike: near };
+    // Without all of its style sheets it has other colours and sizes.
+    var bare = !!el && !!sheetsComing().length;
+    inspectedAt = { key: key, selector: selector, el: el, alike: near, bare: bare };
     if (!el) {
       postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, element: key, missing: true });
       return;
@@ -3298,7 +3300,23 @@
       mobile: smallScreenProps(el),
       facts: factsOf(el),
       alike: near,
-      rest: !!rest
+      rest: !!rest,
+      calm: !bare && !pointerIn && !el.matches(':hover') && !changesColour(el)
+    });
+  }
+
+  // Where `selector` is in the window: its text, which may be narrower than its
+  // box, else the box. A menu of the host goes beside it.
+  function tellPlace(selector, key) {
+    var el = findEdited(selector);
+    if (!el) return;
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var r = hasOwnText(el) ? range.getBoundingClientRect() : el.getBoundingClientRect();
+    if (!r.width || !r.height) r = el.getBoundingClientRect();
+    postKeyed({
+      type: 'od:place', key: EDIT_KEY, selector: selector, element: key,
+      left: r.left, top: r.top, right: r.right, bottom: r.bottom
     });
   }
 
@@ -3577,7 +3595,10 @@
       askedColors();
       if (colorsFor === ask) later(function () {
         if (colorsFor !== ask) return;
-        askedSizes(ask);
+        // Else only the names of the colours are missing.
+        ask.early = !!sheetsComing().length;
+        if (ask.early) whenPlain(function () { tellSizes(ask, true); });
+        else askedSizes(ask);
         tellColors(true);
       }, COLOR_FILE_WAIT_MS);
     });
@@ -3599,6 +3620,10 @@
     });
     eachRule(function () {});
     if (coming.length) return;
+    // What the element has was read before that style sheet too.
+    if (inspectedAt && inspectedAt.bare && inspectedAt.key === ask.key) {
+      whenPlain(function () { inspectResult(ask.selector, ask.key, null, true, true); });
+    }
     askedSizes(ask);
     if (!filesRead) tellColors();
   }
@@ -3641,6 +3666,7 @@
       key: EDIT_KEY,
       selector: ask.selector,
       element: ask.key,
+      early: !!early && !!ask.early,
       vars: el ? colorVars(el, paint) : [],
       colors: paintedColors(paint)
     });
@@ -3741,7 +3767,7 @@
   // The sizes and spaces that the page uses, for the marks of the rulers of
   // the strip (#696): by property, and `icon` for the width of an icon.
   var MAX_SIZES = 40;
-  function tellSizes(ask) {
+  function tellSizes(ask, early) {
     var found = Object.create(null);
     eachSeen(function (el, cs, where) {
       if (el.ownerSVGElement || !el.getClientRects().length) return;
@@ -3770,7 +3796,8 @@
     var sizes = {};
     Object.keys(found).forEach(function (prop) { sizes[prop] = mostUsed(found[prop], MAX_SIZES); });
     postKeyed({
-      type: 'od:page-sizes', key: EDIT_KEY, selector: ask.selector, element: ask.key, deck: !!deckAnnounced, sizes: sizes
+      type: 'od:page-sizes', key: EDIT_KEY, selector: ask.selector, element: ask.key, early: !!early,
+      deck: !!deckAnnounced, sizes: sizes
     });
   }
 
@@ -3876,10 +3903,11 @@
   // ---------------------------------------------------------------------
   var PREVIEW_FADE = ' 120ms ease-out';
   var MAX_PREVIEW_MS = 50;
-  var KEEPS_PREVIEW = /^od:(preview-set|preview-clear|mark|not-in-source|size-request|slide-state-request)$/;
+  var KEEPS_PREVIEW = /^od:(preview-set|preview-clear|place-request|mark|not-in-source|size-request|slide-state-request)$/;
   var clock = performance.now.bind(performance); // the page may have its own
   // { el, selector, prop, was and set: its style attribute before and now, top:
-  // where it was in the window, x and y: where the page was scrolled to, scrolled }
+  // where it was in the window, x and y: where the page was scrolled to, scrolled,
+  // stays: a scroll does not move it }
   var preview = null;
   var slowPreviews = Object.create(null); // property: how many in a row were slow
   var afterPreview = [];
@@ -3890,11 +3918,27 @@
     else read();
   }
 
+  // Whether the user can scroll the page: a script can also where it is cut.
+  function scrolls() {
+    var root = getComputedStyle(document.documentElement).overflowY;
+    var body = document.body && getComputedStyle(document.body).overflowY;
+    return !deckAnnounced && !/hidden|clip/.test(root === 'visible' ? body : root);
+  }
+
   // Scrolls the page so that `el` is `top` from the top of the window again: a
-  // larger text moves itself where its box is centred.
+  // larger text moves itself where its box is centred. `false`: a scroll does
+  // not move it (`fixed`, `sticky`), and the page is where it was.
   function keepPlace(el, top) {
-    var by = el.getBoundingClientRect().top - top;
-    if (Math.abs(by) >= 1) window.scrollBy({ left: 0, top: by, behavior: 'instant' });
+    var now = el.getBoundingClientRect().top;
+    if (Math.abs(now - top) < 1) return true;
+    if (!scrolls()) return false;
+    var x = window.scrollX;
+    var y = window.scrollY;
+    window.scrollBy({ left: 0, top: now - top, behavior: 'instant' });
+    var by = window.scrollY - y;
+    if (!by || Math.abs(el.getBoundingClientRect().top - now + by) < 1) return true;
+    window.scrollTo({ left: x, top: y, behavior: 'instant' });
+    return false;
   }
 
   function setPreview(selector, styles) {
@@ -3922,7 +3966,7 @@
         el.style.setProperty(s.prop, String(s.value), el.style.getPropertyPriority(s.prop));
       });
     });
-    keepPlace(el, preview.top);
+    if (!preview.stays) preview.stays = !keepPlace(el, preview.top);
     slowPreviews[prop] = clock() - start > MAX_PREVIEW_MS ? (slowPreviews[prop] || 0) + 1 : 0;
     preview.set = el.getAttribute('style');
     preview.scrolled = window.scrollY;
@@ -4627,6 +4671,7 @@
     // What was shown is chosen now: it stays where it is in the window.
     var held = preview && data.type === 'od:inspect-set' ? preview.el : null;
     var top = held && held.getBoundingClientRect().top;
+    var stays = held && preview.stays;
     if (!KEEPS_PREVIEW.test(data.type)) clearPreview();
     switch (data.type) {
       case 'od:slide':
@@ -4666,7 +4711,8 @@
         break;
       case 'od:inspect-set':
         setOverride(String(data.selector || ''), keyIn(data), data.prop, data.value);
-        if (held) keepPlace(held, top);
+        if (held && !stays) keepPlace(held, top);
+        if (held) redrawOutlines();
         inspectResult(String(data.selector || ''), keyIn(data), null, true);
         break;
       case 'od:preview-set':
@@ -4674,6 +4720,9 @@
         break;
       case 'od:preview-clear':
         clearPreview();
+        break;
+      case 'od:place-request':
+        tellPlace(String(data.selector || ''), keyIn(data));
         break;
       case 'od:inspect-reset':
         if (data.selector == null) {

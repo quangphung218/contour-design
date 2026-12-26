@@ -14,6 +14,8 @@ const BESIDE: f64 = 7.0;
 /// A drag this near to a mark, in pixels, stops at it; between two marks near
 /// to each other, a third of the way.
 const NEAR: f64 = 6.0;
+/// Half the handle, with a little beside it.
+const HANDLE: f64 = 8.0;
 
 /// A size to stop at.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -182,6 +184,15 @@ impl Scale {
         }
         let (a, b) = (self.marks[left].value, self.marks[left + 1].value);
         (a + (b - a) * (steps - left as f64)).round()
+    }
+
+    /// How far a press at `x`, in pixels, is from the middle of the handle at
+    /// `value`; none beside it, or on a mark that is nearer.
+    #[must_use]
+    pub fn grip(&self, value: f64, x: f64, width: f64) -> Option<f64> {
+        let off = x - self.at(value) * width;
+        let nearer = |i: usize| (self.place(i) * width - x).abs() < off.abs();
+        (off.abs() <= HANDLE && !(0..self.marks.len()).any(nearer)).then_some(off)
     }
 
     /// The mark after `value`, or before it (`up` false); past the last one
@@ -370,6 +381,20 @@ mod tests {
             (scale.stop(-3.0, 270.0), scale.stop(9.0, 270.0)),
             (scale.low(), scale.high())
         );
+    }
+
+    #[test]
+    fn the_handle_is_pressed_only_on_it() {
+        let scale = text(62.0, &[], 270.0);
+        // Ten marks, 30 px apart; the handle is half way between two.
+        let (a, b) = (scale.marks[4].value, scale.marks[5].value);
+        let value = f64::midpoint(a, b);
+        assert_eq!(scale.grip(value, 135.0, 270.0), Some(0.0));
+        assert_eq!(scale.grip(value, 131.0, 270.0), Some(-4.0));
+        assert_eq!(scale.grip(value, 144.0, 270.0), None);
+        // A mark near to it, pressed itself.
+        assert_eq!(scale.grip(a + (b - a) * 0.2, 120.0, 270.0), None);
+        assert_eq!(scale.grip(a, 121.0, 270.0), Some(1.0));
     }
 
     #[test]

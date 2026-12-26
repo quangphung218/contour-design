@@ -1165,10 +1165,12 @@ fn same_inspected(a: &Inspected, b: &Inspected) -> bool {
         && Inspected {
             key: None,
             rest: false,
+            calm: false,
             ..a.clone()
         } == Inspected {
             key: None,
             rest: false,
+            calm: false,
             ..b.clone()
         }
 }
@@ -1919,7 +1921,7 @@ impl StudioCtx {
         match msg {
             BridgeMsg::InspectResult(i) => {
                 if keyed(i.key.as_deref(), tools.edit_key.get_value().as_deref()) {
-                    if i.rest {
+                    if i.calm {
                         tools.manual.colors_at_rest(i);
                     }
                     let unchanged = tools
@@ -1947,6 +1949,11 @@ impl StudioCtx {
                 if keyed(s.key.as_deref(), tools.edit_key.get_value().as_deref()) {
                     let shown = tools.inspected.get_untracked();
                     tools.manual.sizes_read(s, shown.as_ref());
+                }
+            }
+            BridgeMsg::Place(p) => {
+                if keyed(p.key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    tools.manual.clear.told(p);
                 }
             }
             BridgeMsg::A11yResult(res) => {

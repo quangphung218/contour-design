@@ -2887,7 +2887,10 @@ fn PreviewPane(ctx: StudioCtx, strip_docks: Memo<bool>) -> impl IntoView {
                 })
             };
             view! {
-                <div class="frame-zoom" style=frame_box>
+                <div class="frame-zoom" style=frame_box style:translate=move || {
+                    let up = ctx.tools.manual.clear.up.get();
+                    (up > 0.0).then(|| format!("0 -{up}px"))
+                }>
                 <div class="frame-wrap" style=frame_inner>
                     // No allow-same-origin: artifact scripts run in an
                     // opaque origin and cannot call the daemon API.
