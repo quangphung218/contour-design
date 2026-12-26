@@ -13,7 +13,7 @@ const DIGIT: f64 = 6.5;
 const BESIDE: f64 = 7.0;
 /// A drag this near to a mark, in pixels, stops at it; between two marks near
 /// to each other, a third of the way.
-const NEAR: f64 = 6.0;
+pub const NEAR: f64 = 6.0;
 /// Half the handle, with a little beside it.
 const HANDLE: f64 = 8.0;
 
@@ -195,6 +195,23 @@ impl Scale {
         (off.abs() <= HANDLE && !(0..self.marks.len()).any(nearer)).then_some(off)
     }
 
+    /// `value` as a drag on the page stops at it: at a mark `near` to it (in
+    /// the pixels of the page), else in whole pixels, inside the ruler.
+    #[must_use]
+    pub fn snap(&self, value: f64, near: f64) -> f64 {
+        let value = value.clamp(self.low(), self.high().max(self.low()));
+        let marks = || self.marks.iter().map(|m| m.value);
+        let nearest = marks().min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()));
+        let hit = |mark: &f64| {
+            let others = marks().filter(|m| m != mark);
+            let gap = others
+                .map(|m| (m - mark).abs())
+                .fold(f64::INFINITY, f64::min);
+            (mark - value).abs() <= near.min(gap / 3.0)
+        };
+        nearest.filter(hit).unwrap_or_else(|| value.round())
+    }
+
     /// The mark after `value`, or before it (`up` false); past the last one
     /// it stays.
     #[must_use]
@@ -230,6 +247,26 @@ impl Reading {
         }
     }
 
+    /// Of several elements: what they all have, else each size once. One with
+    /// no length in pixels has no size among them.
+    #[must_use]
+    pub fn all(list: Vec<Self>) -> Self {
+        if list.windows(2).all(|w| w[0] == w[1]) {
+            return list.into_iter().next().unwrap_or(Self::Mixed(Vec::new()));
+        }
+        let mut sizes: Vec<f64> = list
+            .into_iter()
+            .flat_map(|r| match r {
+                Self::One(v) => vec![v],
+                Self::Mixed(all) => all,
+                Self::Other(_) => Vec::new(),
+            })
+            .collect();
+        sizes.sort_by(f64::total_cmp);
+        sizes.dedup();
+        Self::Mixed(sizes)
+    }
+
     /// The value that the arrow keys go on from.
     #[must_use]
     pub fn from(&self) -> Option<f64> {
@@ -246,6 +283,7 @@ impl Reading {
     pub fn words(&self, mixed: &str) -> String {
         match self {
             Self::One(v) => px(*v),
+            Self::Mixed(all) if all.is_empty() => mixed.to_owned(),
             Self::Mixed(all) => {
                 let all: Vec<String> = all.iter().map(|v| short(*v)).collect();
                 format!("{mixed}: {}", all.join(", "))
@@ -395,6 +433,37 @@ mod tests {
         // A mark near to it, pressed itself.
         assert_eq!(scale.grip(a + (b - a) * 0.2, 120.0, 270.0), None);
         assert_eq!(scale.grip(a, 121.0, 270.0), Some(1.0));
+    }
+
+    #[test]
+    fn a_drag_on_the_page_stops_at_the_marks_near_to_it() {
+        let marks = [0.0, 28.0, 60.0, 64.0, 96.0].map(|value| Mark { value, page: false });
+        let scale = Scale {
+            marks: marks.into(),
+        };
+        assert_eq!(scale.snap(23.0, 6.0), 28.0);
+        assert_eq!(scale.snap(21.4, 6.0), 21.0, "not near: whole pixels");
+        // Between two marks near to each other there are sizes too.
+        assert_eq!(scale.snap(61.0, 6.0), 60.0);
+        assert_eq!(scale.snap(62.0, 6.0), 62.0);
+        assert_eq!((scale.snap(-9.0, 6.0), scale.snap(500.0, 6.0)), (0.0, 96.0));
+        assert_eq!(Scale::default().snap(9.0, 6.0), 0.0);
+    }
+
+    #[test]
+    fn several_elements_have_one_size_or_each_of_theirs() {
+        let of = |list: &[&str]| Reading::all(list.iter().map(|v| Reading::of(v)).collect());
+        assert_eq!(of(&["12px", "12px"]), Reading::One(12.0));
+        assert_eq!(
+            of(&["24px", "8px", "24px"]),
+            Reading::Mixed(vec![8.0, 24.0])
+        );
+        assert_eq!(of(&["8px 20px", "8px"]), Reading::Mixed(vec![8.0, 20.0]));
+        assert_eq!(of(&["50%", "50%"]), Reading::Other("50%".into()));
+        let odd = of(&["50%", "8px"]);
+        assert_eq!(odd, Reading::Mixed(vec![8.0]));
+        assert_eq!(odd.words("Mixed"), "Mixed: 8");
+        assert_eq!(of(&["50%", "auto"]).words("Mixed"), "Mixed");
     }
 
     #[test]

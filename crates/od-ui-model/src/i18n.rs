@@ -2087,6 +2087,12 @@ messages! {
     EditNotSaved => "Not saved: this part of the page has just changed.", "Chưa lưu được: trang vừa đổi ở đúng chỗ này.";
     EditAiWorks => "The AI is changing the page. Your changes stay here.", "AI đang sửa trang. Các thay đổi vẫn giữ ở đây.";
     EditMixed => "Mixed", "Khác nhau";
+    EditThisCard => "This card", "Thẻ này";
+    EditAllCards => "All {0}", "Cả {0} thẻ";
+    EditOneCard => "One", "Một";
+    EditAllShort => "All {0}", "Cả {0}";
+    EditAbove => "above", "trên";
+    EditBelow => "below", "dưới";
     EditNotChanged => "Not changed", "Chưa đổi";
     EditChangeIt => "Change it", "Vẫn đổi";
     EditKeepsOld => "The page keeps the old value", "Trang đang giữ giá trị cũ";

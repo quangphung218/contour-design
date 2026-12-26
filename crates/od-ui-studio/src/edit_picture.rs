@@ -71,11 +71,12 @@ pub(super) fn picture_field(ctx: StudioCtx, el: &ElementName) -> impl IntoView +
         let look = {
             let url = url.clone();
             el.with_value(|el| {
+                let shows = el.clone();
                 look(
                     ctx,
                     el,
                     move || on.get(),
-                    move |_| vec![(PICTURE, url.clone())],
+                    move |_| vec![(shows.clone(), vec![(PICTURE, url.clone())])],
                 )
             })
         };

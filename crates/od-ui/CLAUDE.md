@@ -32,6 +32,7 @@ those tests' doc comments.
   `../od-ui-model/src/ruler.rs`; the font menu: `edit_font.rs`. The name and the boxes around
   the element: `edit_names.rs`, the rules in `../od-ui-model/src/names.rs`; the pictures of the project: `edit_picture.rs`;
   the page that goes up beside an open menu: `../od-ui-studio/src/edit_menu.rs:keep_clear`.
+  "This card / All 3": `edit_cards.rs`; the handles of the space above and below: `edit_handles.rs`.
 - Leave guard: `../od-ui-core/src/leave_guard.rs:use_leave`, `use_open_after_click`, `leave_then`, `guard_leaving`.
 - Comment drafts: `../od-ui-studio/src/preview_comments.rs:CommentDraft`; draft sessions: `../od-ui-core/src/drafts.rs`.
 
@@ -249,6 +250,22 @@ those tests' doc comments.
     - `../od-ui-model/src/manual_model.rs::a_picture_chosen_is_the_only_one_of_its_element`, `::an_element_is_known_again_without_its_srcset`,
       `::the_url_of_a_picture_leads_back_to_its_file`, `../od-preview/src/source_patch.rs::a_picture_set_takes_the_place_of_all_the_others`;
       e2e `e2e/edit.e2e.mjs` ("pictures", "pictureleft", "picturemoved", "picturelist")
+24. A change of the picked card goes to all of `StudioCtx::targets` (#696): the picked one, and with "All" chosen the
+    equal cards next to it. A control reads and writes through `targets`, and reads each of them by `Inspected::seen`.
+    The page says which cards are equal (`cardsOf` in the bridge). Only a card whose place the source told
+    (`Cards::known`) is counted and changed, so each edit of a Save has its own `expect_place`. The places go along
+    with the app's own writes (`Manual::held`, `Manual::follow`), and are read again for each source that the page shows.
+    One press on several cards is one step of the page (`set_overrides`), one change in the number of Save
+    (`Override::together`), one write and one Undo. The answer of the page is always for the element picked: an answer
+    for another one would take the controls away (`post_resets`). The switch itself changes nothing.
+    The handles are drawn by the bridge and hold no value: the page tells where the pointer is (`od:space-drag`), the
+    app stops at the marks of the ruler and shows a preview. What the bridge draws carries `data-od-bridge-ui`, so it is
+    in no snapshot, no layer list and no source. Both are sent again for each load (`manual_ready`).
+    - `../od-ui-studio/src/edit_cards.rs` (its tests), `../od-ui-model/src/strip.rs::a_press_on_several_cards_is_one_change`,
+      `../od-ui-model/src/ruler.rs::several_elements_have_one_size_or_each_of_theirs`,
+      `::a_drag_on_the_page_stops_at_the_marks_near_to_it`,
+      `../od-ui-model/src/page_colors.rs::each_colour_that_the_cards_had_has_its_swatch`;
+      e2e `e2e/edit.e2e.mjs` ("cards", "cardswitch", "cardstwins", "cardsagent", "cardsgone", "cardcolours", "cardlooks", "handles")
 
 ## Traps
 - "memory access out of bounds" with no panic is a stack overflow: a big view drawn in one call. Draw a part of it in

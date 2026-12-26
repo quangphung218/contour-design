@@ -16,6 +16,7 @@ use crate::element_name::ElementName;
 use crate::i18n::{T, rebrand, t};
 use crate::page_colors::{self, DesignColors, Named, Row, Swatch};
 use crate::strip;
+use leptos::either::Either;
 use leptos::ev;
 use leptos::html::Div;
 use leptos::prelude::*;
@@ -96,11 +97,9 @@ pub(super) fn read_design(ctx: StudioCtx) {
 /// colour was tried.
 fn image_of(ctx: StudioCtx, el: &ElementName) -> Option<String> {
     ctx.tools.inspected.with(|i| {
-        let i = i.as_ref().filter(|i| i.el == *el)?;
-        let was = i.before.get(strip::BACKGROUND[1]);
-        was.or(i.image.as_ref())
-            .filter(|image| *image != "none")
-            .cloned()
+        let seen = i.as_ref()?.seen(el)?;
+        let was = seen.before.get(strip::BACKGROUND[1]);
+        was.or(seen.image).filter(|image| *image != "none").cloned()
     })
 }
 
@@ -114,10 +113,10 @@ fn color_now(ctx: StudioCtx, el: &ElementName, prop: &str) -> Swatch {
     let one = tried(ctx, el, prop).filter(|o| !o.unfollowed);
     let value = one.as_ref().map(|o| strip::plain_value(&o.value));
     let page = ctx.tools.inspected.with(|i| {
-        let i = i.as_ref().filter(|i| i.el == *el)?;
+        let seen = i.as_ref()?.seen(el)?;
         // Just put back: the page has not answered yet.
-        let was = i.before.get(prop).filter(|_| one.is_none());
-        was.or(i.exact.get(prop)).cloned()
+        let was = seen.before.get(prop).filter(|_| one.is_none());
+        was.or(seen.exact.get(prop)).cloned()
     });
     let code = value.filter(|v| v.starts_with('#') || *v == "transparent");
     Swatch {
@@ -132,9 +131,44 @@ fn color_now(ctx: StudioCtx, el: &ElementName, prop: &str) -> Swatch {
 /// The colour that the page has for `prop` of `el` with nothing tried.
 fn color_before(ctx: StudioCtx, el: &ElementName, prop: &str) -> Option<String> {
     ctx.tools.inspected.with(|i| {
-        let i = i.as_ref().filter(|i| i.el == *el)?;
-        i.before.get(prop).or(i.exact.get(prop)).cloned()
+        let seen = i.as_ref()?.seen(el)?;
+        seen.before.get(prop).or(seen.exact.get(prop)).cloned()
     })
+}
+
+/// What an element shows for a colour control.
+#[derive(Clone, PartialEq)]
+enum Has {
+    /// Its gradient or picture: no colour took its place.
+    Image(String),
+    Color(Swatch),
+}
+
+/// What `el` has for the colour `prop`; `background`: its gradient or picture
+/// comes first.
+fn has(ctx: StudioCtx, el: &ElementName, prop: &str, background: bool) -> Has {
+    let gone = || tried(ctx, el, strip::BACKGROUND[1]).is_some_and(|o| !o.unfollowed);
+    match image_of(ctx, el).filter(|_| background && !gone()) {
+        Some(image) => Has::Image(image),
+        None => Has::Color(color_now(ctx, el, prop)),
+    }
+}
+
+/// [`has`] of `el`, the element picked, first, and of each card that changes
+/// with it, each once.
+fn all_have(ctx: StudioCtx, el: &ElementName, prop: &str, background: bool) -> Vec<Has> {
+    let mut all: Vec<Has> = Vec::new();
+    for el in ctx.targets(el) {
+        let one = has(ctx, &el, prop, background);
+        let same = |o: &Has| match (o, &one) {
+            (Has::Color(a), Has::Color(b)) => a.value == b.value,
+            (a, b) => a == b,
+        };
+        if !all.iter().any(same) {
+            all.push(one);
+        }
+    }
+    all
 }
 
 /// How a swatch is painted. A picture is drawn as an icon: the app loads
@@ -171,13 +205,14 @@ fn radio(
     m: Manual,
     (name, testid): (String, String),
     paint: AnyView,
-    on: Signal<bool>,
+    // The one that the element has; one of those that its cards have.
+    (on, used): (Signal<bool>, Signal<bool>),
     stop: Signal<bool>,
     look: Callback<Look>,
     pick: impl Fn() + 'static,
 ) -> impl IntoView {
     view! {
-        <button class="strip-swatch" role="radio" aria-label=name.clone() data-tip=name data-testid=testid
+        <button class="strip-swatch" class:in-use=move || used.get() role="radio" aria-label=name.clone() data-tip=name data-testid=testid
             aria-checked=move || on.get().to_string() tabindex=move || roving(stop.get())
             on:mouseenter=move |_| look.run(Look::Enter) on:mousemove=move |_| look.run(Look::Move) on:mouseleave=move |_| look.run(Look::Leave)
             on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur))
@@ -204,17 +239,20 @@ pub(super) fn color_field(
     let background = props.len() > 1;
     let el = StoredValue::new(el.clone());
     let now = Memo::new(move |_| el.with_value(|el| color_now(ctx, el, prop)));
+    let targets = Memo::new(move |_| el.with_value(|el| ctx.targets(el)));
+    // The first gradient or picture among them.
     let image = Memo::new(move |_| {
+        let of = |el: &ElementName| image_of(ctx, el);
         background
-            .then(|| el.with_value(|el| image_of(ctx, el)))
+            .then(|| targets.with(|all| all.iter().find_map(of)))
             .flatten()
     });
+    // More than one: they are mixed, and none is checked.
+    let used = Memo::new(move |_| el.with_value(|el| all_have(ctx, el, prop, background)));
+    let mixed = Memo::new(move |_| used.with(|u| u.len() > 1));
+    let has_images = move || used.with(|u| u.iter().any(|h| matches!(h, Has::Image(_))));
     // The gradient is what the page shows: no colour took its place.
-    let image_on = Memo::new(move |_| {
-        let gone =
-            |el: &ElementName| tried(ctx, el, strip::BACKGROUND[1]).is_some_and(|o| !o.unfollowed);
-        image.with(Option::is_some) && !el.with_value(gone)
-    });
+    let image_on = Memo::new(move |_| !mixed.get() && has_images());
     let wrap = NodeRef::<Div>::new();
     let size = super::studio::observe_size(wrap);
     // Drawn before its width is known, the row would be drawn again with
@@ -229,31 +267,71 @@ pub(super) fn color_field(
             .with(|c| c.as_ref().and_then(|c| c.first.get(prop).cloned()))
             .or_else(|| el.with_value(|el| color_before(ctx, el, prop)))
             .unwrap_or_default();
+        let mut hads = vec![had];
+        for el in targets.get().iter().skip(1) {
+            let had = color_before(ctx, el, prop).unwrap_or_default();
+            if !hads.contains(&had) {
+                hads.push(had);
+            }
+        }
         m.colors.with(|c| {
             let all = c.as_ref().map_or(&[][..], |c| &c.all);
-            now.with(|now| page_colors::row(all, &had, now, room))
+            now.with(|now| page_colors::row(all, &hads, now, room))
         })
     });
     let none_on = Signal::derive(move || {
-        background && !image_on.get() && now.with(|n| n.var.is_none() && n.value == "transparent")
+        background
+            && !mixed.get()
+            && !image_on.get()
+            && now.with(|n| n.var.is_none() && n.value == "transparent")
     });
     let at = Memo::new(move |_| {
-        (!image_on.get())
+        (!image_on.get() && !mixed.get())
             .then(|| row.with(|r| now.with(|n| page_colors::chosen(&r.shown, n))))
             .flatten()
     });
+    // Those that have a dot while they are mixed.
+    let dots = Memo::new(move |_| {
+        let colors = used.with(|u| {
+            let color = |h: &Has| match h {
+                Has::Color(c) => Some(c.clone()),
+                Has::Image(_) => None,
+            };
+            u.iter().filter_map(color).collect::<Vec<_>>()
+        });
+        row.with(|r| {
+            let at = |c: &Swatch| page_colors::chosen(&r.shown, c);
+            let mixed = mixed.get();
+            colors
+                .iter()
+                .filter(|_| mixed)
+                .filter_map(at)
+                .collect::<Vec<_>>()
+        })
+    });
+    let none_used = Signal::derive(move || {
+        let none = |h: &Has| matches!(h, Has::Color(c) if c.value == "transparent");
+        mixed.get() && used.with(|u| u.iter().any(none))
+    });
+    let image_used = Signal::derive(move || mixed.get() && has_images());
+    let unused = Signal::derive(|| false);
     // With none checked, Tab goes to the first.
     let nothing = Signal::derive(move || !none_on.get() && !image_on.get() && at.get().is_none());
 
     let pick = move |s: &Swatch| {
         let el = el.get_value();
-        let had = untrack(|| color_before(ctx, &el, prop));
+        let all = targets.get_untracked();
+        let had =
+            |el: &ElementName| untrack(|| color_before(ctx, el, prop)).as_ref() == Some(&s.value);
         refused.set(false);
         // The one it had: no change. With nothing tried, what the page shows may
         // be its `:hover` until it was read at rest, so the colour is set.
-        let changed = untrack(|| props.iter().any(|p| tried(ctx, &el, p).is_some()));
+        let changed = untrack(|| {
+            let one = |el: &ElementName| props.iter().any(|p| tried(ctx, el, p).is_some());
+            all.iter().any(one)
+        });
         if (changed || m.at_rest.get_value())
-            && had.as_ref() == Some(&s.value)
+            && all.iter().all(had)
             && image.with_untracked(Option::is_none)
         {
             put_back(ctx, &el, props);
@@ -281,7 +359,7 @@ pub(super) fn color_field(
             m,
             (t(T::EditNoColour).to_owned(), format!("manual-none-{prop}")),
             chip(Some("transparent"), None),
-            none_on,
+            (none_on, none_used),
             Signal::derive(move || none_on.get() || nothing.get()),
             show(clear.css(), none_on),
             move || pick(&clear),
@@ -304,7 +382,7 @@ pub(super) fn color_field(
                     format!("manual-image-{prop}"),
                 ),
                 chip(None, Some(&image)),
-                image_on.into(),
+                (image_on.into(), image_used),
                 image_on.into(),
                 before,
                 move || {
@@ -327,13 +405,14 @@ pub(super) fn color_field(
             .enumerate()
             .map(|(i, s)| {
                 let on = Signal::derive(move || at.get() == Some(i));
+                let dot = Signal::derive(move || dots.with(|d| d.contains(&i)));
                 let stop =
                     Signal::derive(move || on.get() || (i == 0 && !background && nothing.get()));
                 radio(
                     m,
                     (name_of(ctx, &s), format!("manual-color-{prop}")),
                     chip(Some(&s.value), None),
-                    on,
+                    (on, dot),
                     stop,
                     show(s.css(), on),
                     move || pick(&s),
@@ -359,7 +438,7 @@ pub(super) fn color_field(
                     m,
                     (name_of(ctx, &s), "manual-other-color".to_owned()),
                     chip(Some(&s.value), None),
-                    Signal::derive(|| false),
+                    (unused, unused),
                     Signal::derive(move || i == 0),
                     show(s.css(), Signal::derive(|| false)),
                     move || {
@@ -374,7 +453,9 @@ pub(super) fn color_field(
     // As hex, unless the user typed it another way.
     let code = Memo::new(move |_| {
         el.with_value(|el| {
-            if tried(ctx, el, prop).is_some() {
+            if mixed.get() {
+                String::new()
+            } else if tried(ctx, el, prop).is_some() {
                 value_of(ctx, el, prop)
             } else {
                 now.with(|n| n.value.clone())
@@ -510,13 +591,19 @@ pub(super) fn hard_to_read(ctx: StudioCtx, el: &ElementName) -> impl IntoView + 
     }
 }
 
-/// What the design system calls the colour that `el` has.
+/// What the design system calls the colour that `el` has; "Mixed" where the
+/// cards that change with it have others.
 pub(super) fn color_name(
     ctx: StudioCtx,
     el: &ElementName,
     prop: &'static str,
 ) -> impl IntoView + use<> {
     let el = el.clone();
+    let background = prop == strip::BACKGROUND[0];
+    let mixed = {
+        let el = el.clone();
+        Memo::new(move |_| all_have(ctx, &el, prop, background).len() > 1)
+    };
     let name = Memo::new(move |_| {
         let now = color_now(ctx, &el, prop);
         ctx.tools.manual.design.with(|d| {
@@ -526,8 +613,14 @@ pub(super) fn color_name(
         })
     });
     move || {
+        if mixed.get() {
+            let words = view! {
+                <span class="strip-mixed" data-testid=format!("manual-mixed-{prop}")>{t(T::EditMixed)}</span>
+            };
+            return Some(Either::Left(words));
+        }
         name.get().map(|name| {
-            view! { <span class="strip-color-name" data-testid="manual-color-name" title=name.clone()>{name.clone()}</span> }
+            Either::Right(view! { <span class="strip-color-name" data-testid="manual-color-name" title=name.clone()>{name.clone()}</span> })
         })
     }
 }

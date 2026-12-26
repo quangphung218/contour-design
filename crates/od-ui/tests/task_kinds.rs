@@ -77,9 +77,16 @@ const KEPT: &[Kept] = &[
         "counted after a ZIP download that itself needs the Studio: no download, no export",
     ),
     (
+        "app/edit_cards.rs",
+        "self.tasks",
+        "api::post+read_cards",
+        1,
+        "`source-element` only reads where the cards beside the one picked are",
+    ),
+    (
         "app/manual_edit.rs",
         "self.tasks",
-        "api::post",
+        "api::post+read_cards",
         1,
         "`source-element` only reads: the panel asks again once the writes before are done",
     ),

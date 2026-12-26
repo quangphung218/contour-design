@@ -9,9 +9,13 @@
 
 use super::api;
 use super::bridge;
+use super::edit_cards::Cards;
+use super::edit_handles::Handles;
 use super::edit_menu::Clear;
 use super::edit_preview::Preview;
-use super::preview_tools::{drop_sent, follow_styles, stepped_overrides, style_edits};
+use super::preview_tools::{
+    drop_removed, drop_sent, follow_styles, stepped_overrides, style_edits,
+};
 use super::studio::StudioCtx;
 use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
@@ -280,6 +284,10 @@ pub struct Manual {
     pub preview: Preview,
     /// Keeps the element picked in sight beside an open menu.
     pub clear: Clear,
+    /// The cards that change with the element picked.
+    pub cards: Cards,
+    /// The handles of the space above and below it.
+    pub handles: Handles,
     /// The colours of the project's design system.
     pub design: RwSignal<Option<DesignColors>>,
     pub selected: RwSignal<Option<ElementName>>,
@@ -382,6 +390,8 @@ impl Manual {
             sizes: RwSignal::new(None),
             preview: Preview::new(),
             clear: Clear::new(),
+            cards: Cards::new(),
+            handles: Handles::new(),
             design: RwSignal::new(None),
             selected: RwSignal::new(None),
             pictures: StoredValue::new(Vec::new()),
@@ -447,6 +457,7 @@ impl Manual {
             });
         }
         self.preview.end();
+        self.cards.forget();
         // Its element, if its read answers now, is not the next one's.
         self.read_seq.update_value(|n| *n = n.wrapping_add(1));
         self.colors.set(None);
@@ -557,6 +568,7 @@ impl Manual {
         if shown && let Some(sel) = self.selected.get_untracked() {
             out.push((sel.clone(), self.place_of(&sel)));
             out.push((sel, self.book.with_value(mm::DraftBook::place)));
+            out.extend(self.cards.held());
         }
         self.kept.with_untracked(|k| {
             let Some(kept) = k.get(file) else { return };
@@ -587,6 +599,7 @@ impl Manual {
             if now != sel {
                 self.selected.set(Some(now));
             }
+            self.cards.follow(moves);
         }
         self.change_kept(file, |k| {
             for e in &mut k.elements {
@@ -1323,6 +1336,8 @@ impl StudioCtx {
                 bridge::post_main(&pb::mark_picked(&sel, false, None));
                 bridge::post_main(&pb::inspect(&sel));
             }
+            self.mark_cards();
+            self.show_spaces();
             bridge::post_main(&pb::page_colors_request(&sel));
         }
     }
@@ -1574,6 +1589,7 @@ impl StudioCtx {
                 } else {
                     pb::in_source(&shown.el)
                 });
+                self.read_cards(file.clone(), &shown);
             }
             if !res.as_ref().is_ok_and(|el| m.only_moved(el)) {
                 if let Ok(el) = &res {
@@ -1762,6 +1778,8 @@ impl StudioCtx {
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
                     self.styles_written(file, shown, &batch.styles, &load);
+                    // The next element may take the name of one that went.
+                    tools.change_overrides(file, shown, |list| drop_removed(list, &edits));
                     // Last: what was written is found by the names it had.
                     let picked = m.selected.get_untracked();
                     self.follow_places(file, &moved);
@@ -1863,9 +1881,11 @@ impl StudioCtx {
         // The page loaded again before the answer: the styles were put back on
         // it, over the same ones from the source.
         if tools.frame_id() != load {
-            for o in sent {
-                bridge::post_main(&pb::inspect_reset(&o.el, &o.prop));
-            }
+            let sent: Vec<_> = sent
+                .iter()
+                .map(|o| (o.el.clone(), o.prop.clone()))
+                .collect();
+            self.post_resets(&sent);
         }
     }
 

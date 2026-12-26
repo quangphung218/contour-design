@@ -3,6 +3,7 @@
 
 use crate::i18n::T;
 use crate::preview_bridge::{Facts, Override};
+use std::collections::BTreeSet;
 
 /// What the strip calls the picked element. Each has its controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,7 +310,7 @@ pub fn pair_backgrounds(tried: &mut [Override]) {
 
 /// How many changes the styles tried are. One that the page does not follow
 /// is none; the two sides of an icon's Size are one, and so are the two parts
-/// of a background.
+/// of a background. One press that went to several cards is one too.
 #[must_use]
 pub fn style_changes(tried: &[Override]) -> usize {
     let with = |o: &Override, prop: &str| {
@@ -323,7 +324,12 @@ pub fn style_changes(tried: &[Override]) -> usize {
         let same_background = o.prop == BACKGROUND[1] && with(o, BACKGROUND[0]).is_some();
         !o.unfollowed && !same_size && !same_background
     };
-    tried.iter().filter(counts).count()
+    let mut presses = BTreeSet::new();
+    tried
+        .iter()
+        .filter(counts)
+        .filter(|o| o.together == 0 || presses.insert((o.together, &o.prop)))
+        .count()
 }
 
 #[cfg(test)]
@@ -480,6 +486,37 @@ mod tests {
         }
     }
 
+    /// One press on "All 3" is one change; one of the three that goes its own
+    /// way since is one more.
+    #[test]
+    fn a_press_on_several_cards_is_one_change() {
+        let on = |el: &str, prop: &str, together: u32| Override {
+            el: ElementName::of_source(el),
+            prop: prop.into(),
+            together,
+            ..Override::default()
+        };
+        let mut all = vec![
+            on("a", "padding", 1),
+            on("b", "padding", 1),
+            on("c", "padding", 1),
+        ];
+        assert_eq!(style_changes(&all), 1);
+        all.extend([on("a", "border-radius", 2), on("b", "border-radius", 2)]);
+        assert_eq!(style_changes(&all), 2);
+        all[1] = on("b", "padding", 0);
+        assert_eq!(style_changes(&all), 3);
+        all[0].unfollowed = true;
+        assert_eq!(style_changes(&all), 3, "the third still follows");
+        // Its gradient goes with the colour, on that card alone.
+        let image = [
+            on("a", BACKGROUND[0], 3),
+            on("b", BACKGROUND[0], 3),
+            on("b", BACKGROUND[1], 3),
+        ];
+        assert_eq!(style_changes(&image), 1);
+    }
+
     #[test]
     fn a_style_the_page_does_not_follow_is_no_change() {
         let tried = |tag: &str, prop: &str, unfollowed: bool| Override {
@@ -492,6 +529,7 @@ mod tests {
             scripted: false,
             unfollowed,
             asked: false,
+            together: 0,
         };
         assert_eq!(style_changes(&[tried("p", "color", true)]), 0);
         assert_eq!(
