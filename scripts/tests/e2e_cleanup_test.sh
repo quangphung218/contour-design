@@ -183,5 +183,19 @@ OD_E2E_SHARD=3/2 suite one; rc=$?
 OD_E2E_SHARD=x suite one; rc=$?
 [ "$rc" = 2 ] || fail "OD_E2E_SHARD=x must be refused (exit 2), got $rc"
 
+# 8. A scenario marked "split" runs in every shard, with the shard as its part;
+# the others are shared out as before. Without a shard it runs once, whole.
+counted long "appendFileSync('$tmp/long.part', (process.env.OD_E2E_PART || 'whole') + ' ');"
+split_suite() {
+  rm -f "$tmp"/*.runs "$tmp/long.part"
+  OD_E2E_SKIP_BUILD=1 OD_E2E_LOGS="$tmp/logs" OD_E2E_SCENARIOS="- $tmp/long.mjs split
+- $tmp/one.mjs
+- $tmp/two.mjs" "$run" > "$tmp/suite.log" 2>&1
+  echo "$?: $(runs one)$(runs two) $(cat "$tmp/long.part")"
+}
+[ "$(OD_E2E_SHARD=1/2 split_suite)" = "0: 10 1/2 " ] || fail "split, shard 1/2: $(OD_E2E_SHARD=1/2 split_suite)"
+[ "$(OD_E2E_SHARD=2/2 split_suite)" = "0: 01 2/2 " ] || fail "split, shard 2/2: $(OD_E2E_SHARD=2/2 split_suite)"
+[ "$(split_suite)" = "0: 11 whole " ] || fail "split, no shard: $(split_suite)"
+
 [ "$failures" -eq 0 ] || { echo "e2e cleanup: $failures check(s) failed" >&2; exit 1; }
 echo "e2e cleanup: all checks passed"

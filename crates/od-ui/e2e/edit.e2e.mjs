@@ -43,7 +43,8 @@
 //   page has answered; one that writes nothing says so.
 //
 // Run through ./run.sh. OD_EDIT_ONLY=name,name runs those cases alone; a name
-// that no case has fails.
+// that no case has fails. OD_E2E_PART=K/N (./run.sh, a shard on CI) runs every
+// Nth case, starting with the Kth.
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
@@ -6731,11 +6732,15 @@ async function cardlooks(browser, name) {
   await config({ locale: 'en' });
 }
 
-/** The cases that open their own studio, one engine after the other. */
-const ALONE = { small, strip, counted, made, looks, heads, cardlooks };
+/** The cases that open their own studio, one engine after the other. The two
+ * longest, `looks` and `cardlooks`, are in different halves (OD_E2E_PART). */
+const ALONE = { small, strip, counted, cardlooks, looks, made, heads };
 /** `OD_EDIT_ONLY`: the cases to run, by name; none asked for, all of them. */
 const only = ONLY?.split(',').map((n) => n.trim()).filter(Boolean) ?? [];
-const wanted = (label) => !only.length || only.includes(label);
+const [part, parts] = (process.env.OD_E2E_PART || '1/1').split('/').map(Number);
+assert.ok(part >= 1 && part <= parts, `OD_E2E_PART is K/N, not ${process.env.OD_E2E_PART}`);
+const mine = [CASES, ALONE].flatMap((cases) => Object.keys(cases).filter((_, i) => i % parts === part - 1));
+const wanted = (label) => (only.length ? only : mine).includes(label);
 
 const failed = [];
 try {

@@ -384,7 +384,8 @@ Use these options to change a run:
 - `OD_E2E_SKIP_BUILD=1` reuses the UI bundle, `od`, and the npm packages
   built by an earlier run.
 - `OD_E2E_SHARD=K/N` runs every Nth scenario, starting with the Kth. CI
-  splits the suite in two.
+  splits the suite in two. Each shard runs a part of the cases of
+  `edit.e2e.mjs`, the longest scenario (`OD_E2E_PART=K/N`).
 - `OD_E2E_RETRIES=1` runs a failed scenario once more, alone. If it passes
   then, `test-results/logs/flaky.txt` lists it. `edit.e2e.mjs` runs only its
   failed cases then.
@@ -670,7 +671,8 @@ These settings keep CI fast and stable:
   the 10 GB repository cache and pushed the `main` cache out, so pull
   requests built from cold.
 - e2e runs in two shards side by side (`OD_E2E_SHARD=1/2`, `2/2`). Each shard
-  takes every other scenario of the longest-first list. In one job, e2e was
+  takes every other scenario of the longest-first list, and half of the cases
+  of `edit.e2e.mjs`. In one job, e2e was
   the longest job of a pull request (13–16 minutes).
 - e2e: a scenario that fails runs once more, alone (`OD_E2E_RETRIES=1`). If
   it passes then, it is flaky. A flaky scenario gives a warning, a "flaky"

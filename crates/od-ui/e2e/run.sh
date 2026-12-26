@@ -14,7 +14,9 @@
 #                        wrote NAME=cases into the file $OD_E2E_AGAIN gets
 #                        that variable then, and runs those cases alone.
 #   OD_E2E_SHARD=K/N     run only every Nth scenario of the list, starting
-#                        with the Kth (CI runs 1/2 and 2/2 side by side).
+#                        with the Kth (CI runs 1/2 and 2/2 side by side). A
+#                        scenario marked "split" runs in each shard, which
+#                        gives it OD_E2E_PART=K/N: every Nth of its cases.
 # A scenario that dies before it stops its daemon (an uncaught error, run.sh
 # itself stopped) leaves no `od daemon start` behind: each scenario runs in
 # a process group of its own, ended when the scenario ends and on exit.
@@ -93,6 +95,7 @@ fi
 # OD_E2E_PORT + its offset (in the script). The preview bridge needs no
 # daemon and no port ("-").
 specs=(
+  "OD_E2E_EDIT_PORT edit.e2e.mjs split"      # + 33; the Edit button (Chromium and WebKit)
   "OD_E2E_C4_PORT c4-depth.e2e.mjs"          # + 9; 19 languages × 12 screens
   "OD_E2E_FILES_PORT files.e2e.mjs"          # + 5
   "OD_E2E_CHAT_PORT chat.e2e.mjs"            # + 4
@@ -128,23 +131,34 @@ specs=(
   "OD_E2E_BYOK_PORT byok.e2e.mjs"            # + 31; API-key turns, a stub provider (#659, #660, #663, #689)
   "OD_E2E_HOME_PORT home-types.e2e.mjs"      # + 32; the eight types, template cards (#665)
   "OD_E2E_DEVICES_PORT devices.e2e.mjs"     # + 28; Phone and Tablet frames (Chromium and WebKit)
-  "OD_E2E_EDIT_PORT edit.e2e.mjs"           # + 33; the Edit button (Chromium and WebKit)
 )
 # For scripts/tests/e2e_cleanup_test.sh: other scenarios, one spec a line.
 if [ -n "${OD_E2E_SCENARIOS:-}" ]; then
   specs=()
   while IFS= read -r line; do [ -z "$line" ] || specs+=("$line"); done <<< "$OD_E2E_SCENARIOS"
 fi
+# "VAR script split" → "VAR script", in `split` too.
+split=" "
+for i in "${!specs[@]}"; do
+  [[ "${specs[$i]}" == *" split" ]] || continue
+  specs[i]="${specs[$i]% split}"
+  split="$split${specs[$i]#* } "
+done
 # A shard: the list is longest first, so every Nth spec gives each shard
-# about the same time.
+# about the same time. One that is too long for that is split: at 26 minutes,
+# edit.e2e took a job of its own past its limit.
 if [ -n "${OD_E2E_SHARD:-}" ]; then
   [[ "$OD_E2E_SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
     { echo "OD_E2E_SHARD must be K/N with 1 <= K <= N, not '$OD_E2E_SHARD'" >&2; exit 2; }
   shard_k="${BASH_REMATCH[1]}" shard_n="${BASH_REMATCH[2]}"
   all=("${specs[@]}")
   specs=()
-  for i in "${!all[@]}"; do
-    [ $((i % shard_n)) -ne $((shard_k - 1)) ] || specs+=("${all[$i]}")
+  export OD_E2E_PART="$OD_E2E_SHARD"
+  i=0
+  for spec in "${all[@]}"; do
+    if [[ "$split" == *" ${spec#* } "* ]]; then specs+=("$spec"); continue; fi
+    [ $((i % shard_n)) -ne $((shard_k - 1)) ] || specs+=("$spec")
+    i=$((i + 1))
   done
   [ "${#specs[@]}" -gt 0 ] || { echo "e2e: shard $OD_E2E_SHARD has no scenario" >&2; exit 0; }
 fi
