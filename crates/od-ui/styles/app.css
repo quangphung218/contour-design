@@ -2344,11 +2344,13 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-label > .strip-color-name { display: none; }
   /* Two notes: the old value is in the tooltip. */
   .strip-label:has(> .strip-note:not(.strip-before)) .strip-before-words { display: none; }
+  /* Several cards had other sizes: the word alone says less than its room. */
+  .strip-label:has(> .strip-size) > .strip-before.no-value > .strip-before-words { display: none; }
   /* A size and what it was too: an icon says "Mobile too", with its tooltip. */
   .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile { flex: none; }
   .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile > .ico { display: inline-flex; }
   .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile > .strip-mobile-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .strip-label:has(> .strip-before) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
+  .strip-label:has(> :is(.strip-before, .strip-mixed)) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
 }
 .strip-all-panel { flex: none; display: flex; flex-direction: column; height: var(--strip-all-height); border-top: 1px solid var(--color-border-subtle); }
 .strip-all-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-3); }
@@ -2371,6 +2373,9 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-cards .strip-wide, .strip-name:has(.strip-cards) > :is(.strip-in, .strip-parent) { display: none; }
   .strip-cards .strip-narrow, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { display: inline-flex; }
   .edit-strip .strip-name:has(.strip-cards) .menu-item { display: flex; }
+  .edit-strip .strip-name:has(.strip-cards) ~ .strip-all { width: var(--control-sm); padding: 0; }
+  .edit-strip .strip-name:has(.strip-cards) ~ .strip-all .strip-wide { display: none; }
+  .edit-strip .strip-name:has(.strip-cards) ~ .strip-all .strip-narrow { display: inline-flex; }
 }
 @container preview (max-width: 680px) {
   .edit-strip, .side-fab { --strip-height: 199px; }
@@ -2417,6 +2422,11 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-head { gap: 0; padding-right: var(--space-1); }
   .strip-head > .head-divider { display: none; }
   .strip-save .btn { padding: 0 var(--space-2); }
+  .strip-head:has(.strip-cards) { padding-left: var(--space-1); }
+  .strip-name:has(.strip-cards) .strip-word { font-size: 11px; }
+  .strip-head:has(.strip-cards) .strip-save .btn { padding: 0 var(--space-1); font-size: 11px; }
+  .strip-head:has(.strip-cards) .strip-save .btn[data-testid="manual-discard"] { width: 24px; padding: 0; }
+  .edit-strip .strip-name:has(.strip-cards) ~ .strip-all { width: 24px; }
   .strip-all-foot { gap: 0; }
   .strip-all-foot > .btn { padding: 0 var(--space-2); }
 }

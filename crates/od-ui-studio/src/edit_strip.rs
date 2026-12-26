@@ -635,11 +635,12 @@ fn before_button(
         Some(size) => format!("{}: {size}", t(T::EditBackTo)),
         None => t(T::EditBackTo).to_owned(),
     };
+    let no_value = words.is_none();
     let words = words.unwrap_or_else(|| t(T::EditBefore).to_owned());
     // The words that show come first: a voice command names them.
     let said = format!("{words}: {} ({})", t(T::EditBackTo), t(name));
     view! {
-        <button class="strip-note strip-before" data-testid="manual-before" data-tip=tip aria-label=said
+        <button class="strip-note strip-before" class:no-value=no_value data-testid="manual-before" data-tip=tip aria-label=said
             on:click=move |ev| {
                 back();
                 focus_field_of(&ev, prop);

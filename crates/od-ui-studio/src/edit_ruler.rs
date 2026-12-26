@@ -65,7 +65,8 @@ pub(super) fn size_words(prop: &'static str, now: Memo<Reading>) -> impl IntoVie
         Reading::Mixed(_) => t(T::EditMixed).to_owned(),
         now => now.words(""),
     };
-    view! { <span class="strip-size" data-testid=format!("manual-size-{prop}")>{words}</span> }
+    let mixed = move || now.with(|n| matches!(n, Reading::Mixed(_)));
+    view! { <span class="strip-size" class:strip-mixed=mixed data-testid=format!("manual-size-{prop}")>{words}</span> }
 }
 
 /// The ruler of `props`, which are all set to one size.
