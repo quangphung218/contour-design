@@ -11,7 +11,7 @@ pub fn MenuScrim(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     // The menu follows the scrim: its first item takes focus.
     let scrim = NodeRef::<leptos::html::Div>::new();
     // The scrim's parent holds the menu (and often its button).
-    open_menu(scrim, on_close, true);
+    open_menu(scrim, on_close, true, false);
     view! { <div class="menu-scrim" node_ref=scrim on:click=move |_| on_close.run(())></div> }
 }
 
@@ -20,18 +20,21 @@ pub fn MenuScrim(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
 /// render it inside the menu's `<Show>`, beside the `menu` it names. The
 /// menu's first item takes the focus, Esc closes it (while the focus is in
 /// the menu's parent, its button there too), and the focus goes back to
-/// the button.
+/// the button. `checked`: the focus goes to the item that is chosen, if any.
+/// Only here: a second one after this would leave the first item the key
+/// pressed meanwhile.
 #[component]
 pub fn MenuFocus(
     menu: NodeRef<leptos::html::Div>,
+    #[prop(optional)] checked: bool,
     #[prop(into)] on_close: Callback<()>,
 ) -> impl IntoView {
-    open_menu(menu, on_close, false);
+    open_menu(menu, on_close, false, checked);
 }
 
 /// What [`MenuScrim`] and [`MenuFocus`] share: `node` is in the menu's
 /// parent, and is the menu or (`scrim`) right before it.
-fn open_menu(node: NodeRef<leptos::html::Div>, on_close: Callback<()>, scrim: bool) {
+fn open_menu(node: NodeRef<leptos::html::Div>, on_close: Callback<()>, scrim: bool, checked: bool) {
     close_on_escape(on_close, move || {
         node.get_untracked()
             .and_then(|s| web_sys::Element::from(s).parent_element())
@@ -44,6 +47,11 @@ fn open_menu(node: NodeRef<leptos::html::Div>, on_close: Callback<()>, scrim: bo
     }
     if scrim {
         super::focus::focus_while_open(node, |s| first(s.next_element_sibling()));
+    } else if checked {
+        super::focus::focus_while_open(node, |m| {
+            let chosen = m.query_selector("[aria-checked=true]").ok().flatten();
+            chosen.or_else(|| first(Some(m.clone())))
+        });
     } else {
         super::focus::focus_while_open(node, |m| first(Some(m.clone())));
     }

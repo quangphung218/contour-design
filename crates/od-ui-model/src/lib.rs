@@ -24,6 +24,7 @@ pub mod media_row;
 pub mod memory_toast;
 pub mod mention;
 pub mod models;
+pub mod names;
 pub mod page_colors;
 pub mod preview_bridge;
 pub mod project_panel;

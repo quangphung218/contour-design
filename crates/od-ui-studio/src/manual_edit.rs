@@ -9,12 +9,18 @@
 
 use super::api;
 use super::bridge;
+use super::edit_cards::Cards;
+use super::edit_handles::Handles;
+use super::edit_menu::Clear;
 use super::edit_preview::Preview;
-use super::preview_tools::{drop_sent, follow_styles, stepped_overrides, style_edits};
+use super::preview_tools::{
+    drop_removed, drop_sent, follow_styles, stepped_overrides, style_edits,
+};
 use super::studio::StudioCtx;
 use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
 use crate::manual_model::{self as mm, DraftBook, History, Step};
+use crate::names::Around;
 use crate::page_colors::{self, DesignColors, Swatch};
 use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override, PageColors, PageSizes};
 use crate::strip;
@@ -276,9 +282,26 @@ pub struct Manual {
     pub sizes: RwSignal<Option<Sizes>>,
     /// What the page shows and has not.
     pub preview: Preview,
+    /// Keeps the element picked in sight beside an open menu.
+    pub clear: Clear,
+    /// The cards that change with the element picked.
+    pub cards: Cards,
+    /// The handles of the space above and below it.
+    pub handles: Handles,
     /// The colours of the project's design system.
     pub design: RwSignal<Option<DesignColors>>,
     pub selected: RwSignal<Option<ElementName>>,
+    /// The pictures that the page shows and its source has not, as it was told
+    /// of them last; and those saved since, until it loads again.
+    pictures: StoredValue<Vec<(ElementName, String)>>,
+    saved_pictures: StoredValue<Vec<(ElementName, String)>>,
+    /// The elements with a picture chosen that the page loaded since may have
+    /// at another place: until the source says, theirs is not shown.
+    unsure_pictures: StoredValue<Vec<ElementName>>,
+    /// Counts the loads, for the answer to `unsure_pictures`.
+    picture_load: StoredValue<u32>,
+    /// The elements left for the box around each: the way back down.
+    below: StoredValue<Vec<ElementName>>,
     /// The picked element as the source has it, once read.
     pub element: RwSignal<Option<Result<SourceElementResponse, Unread>>>,
     /// "All properties" is open; closed each time edit mode starts.
@@ -366,8 +389,16 @@ impl Manual {
             at_rest: StoredValue::new(false),
             sizes: RwSignal::new(None),
             preview: Preview::new(),
+            clear: Clear::new(),
+            cards: Cards::new(),
+            handles: Handles::new(),
             design: RwSignal::new(None),
             selected: RwSignal::new(None),
+            pictures: StoredValue::new(Vec::new()),
+            saved_pictures: StoredValue::new(Vec::new()),
+            unsure_pictures: StoredValue::new(Vec::new()),
+            picture_load: StoredValue::new(0),
+            below: StoredValue::new(Vec::new()),
             element: RwSignal::new(None),
             all_open: RwSignal::new(false),
             view: RwSignal::new(View::Props),
@@ -426,12 +457,14 @@ impl Manual {
             });
         }
         self.preview.end();
+        self.cards.forget();
         // Its element, if its read answers now, is not the next one's.
         self.read_seq.update_value(|n| *n = n.wrapping_add(1));
         self.colors.set(None);
         self.sizes.set(None);
         self.at_rest.set_value(false);
         self.selected.set(None);
+        self.below.set_value(Vec::new());
         self.typed.set(None);
         self.found_text.set_value(None);
         self.element.set(None);
@@ -535,6 +568,7 @@ impl Manual {
         if shown && let Some(sel) = self.selected.get_untracked() {
             out.push((sel.clone(), self.place_of(&sel)));
             out.push((sel, self.book.with_value(mm::DraftBook::place)));
+            out.extend(self.cards.held());
         }
         self.kept.with_untracked(|k| {
             let Some(kept) = k.get(file) else { return };
@@ -565,6 +599,7 @@ impl Manual {
             if now != sel {
                 self.selected.set(Some(now));
             }
+            self.cards.follow(moves);
         }
         self.change_kept(file, |k| {
             for e in &mut k.elements {
@@ -647,9 +682,11 @@ impl Manual {
     }
 
     /// The page told its sizes for the element picked, which is `shown`. Once:
-    /// a mark must not move away from under a press.
+    /// a mark must not move away from under a press. But those told before a
+    /// style sheet came are not the page's.
     pub(super) fn sizes_read(self, page: &PageSizes, shown: Option<&Inspected>) {
-        if !self.in_fields(true, &page.el) || self.sizes.with_untracked(Option::is_some) {
+        let known = |s: &Option<Sizes>| s.as_ref().is_some_and(|s| !s.page.early || page.early);
+        if !self.in_fields(true, &page.el) || self.sizes.with_untracked(known) {
             return;
         }
         let first = shown.filter(|i| i.el == page.el).map(|i| {
@@ -691,7 +728,9 @@ impl Manual {
         let mut all = self
             .design
             .with_untracked(|d| page_colors::ordered(page, d.as_ref()));
+        // Told before a style sheet came, they are not those of the page.
         let was = self.colors.get_untracked();
+        let was = was.filter(|w| !w.page.early || page.early);
         if let Some(was) = &was {
             all = page_colors::kept_order(&was.all, all);
         }
@@ -732,6 +771,17 @@ impl Manual {
         });
         out.retain(|(_, book, drafts)| book.dirty(drafts));
         out
+    }
+
+    /// The pictures chosen for elements of `file` and not saved.
+    fn chosen_pictures(self, file: &str) -> Vec<(ElementName, mm::DraftBook, String)> {
+        let typed = self.typed_for(file).into_iter();
+        let chosen = typed.filter(|(_, book, typed)| {
+            !typed.src.is_empty() && book.clean().is_some_and(|c| c.src != typed.src)
+        });
+        chosen
+            .map(|(el, book, typed)| (el, book, typed.src))
+            .collect()
     }
 
     /// What was typed for the element picked goes: the fields show the source.
@@ -787,6 +837,18 @@ impl Manual {
     /// `el`: in the fields, or kept (another element or file shows
     /// now), where it goes once nothing is left to apply.
     fn written(self, file: &str, shown: bool, el: &ElementName, part: mm::Part, sent: &mm::Drafts) {
+        // The page shows the picture of the source from its next load on.
+        let picture = self.pictures.with_value(|p| {
+            p.iter()
+                .find(|(e, src)| e == el && *src == sent.src)
+                .cloned()
+        });
+        if let Some(picture) = picture.filter(|_| shown && !matches!(part, mm::Part::Html)) {
+            self.saved_pictures.update_value(|s| {
+                s.retain(|(e, _)| e != el);
+                s.push(picture);
+            });
+        }
         if self.in_fields(shown, el) {
             self.book.update_value(|book| book.written(part, sent));
             return;
@@ -1068,7 +1130,7 @@ impl Manual {
     }
 
     /// Subscribes the running effect to the typed fields.
-    fn track_drafts(self) {
+    pub(super) fn track_drafts(self) {
         self.href.track();
         self.src.track();
         self.alt.track();
@@ -1262,6 +1324,9 @@ impl StudioCtx {
     pub(super) fn manual_ready(self) {
         bridge::post_main(&pb::layers_request());
         let m = self.tools.manual;
+        m.pictures.set_value(Vec::new());
+        m.saved_pictures.set_value(Vec::new());
+        self.find_pictures();
         if let Some(sel) = m.selected.get_untracked() {
             if let Some(text) = m.found_text.get_value() {
                 // Still to be told whether it holds Find's match: ask so.
@@ -1271,6 +1336,8 @@ impl StudioCtx {
                 bridge::post_main(&pb::mark_picked(&sel, false, None));
                 bridge::post_main(&pb::inspect(&sel));
             }
+            self.mark_cards();
+            self.show_spaces();
             bridge::post_main(&pb::page_colors_request(&sel));
         }
     }
@@ -1294,6 +1361,137 @@ impl StudioCtx {
         // Once for a pick: the same element keeps the ones it has.
         if m.colors.with_untracked(Option::is_none) {
             bridge::post_main(&pb::page_colors_request(el));
+        }
+    }
+
+    /// Picks `el`, a box around the element picked. The page stays where it is,
+    /// as the element is in it.
+    pub(super) fn manual_outer(self, el: &ElementName, in_page: bool) {
+        let m = self.tools.manual;
+        let mut below = m.below.get_value();
+        below.extend(m.selected.get_untracked());
+        self.manual_select(el, false);
+        m.below.set_value(below);
+        if !in_page {
+            // The button or the control that had the focus went.
+            super::focus::focus_testid_next_frame("tool-panel");
+        }
+    }
+
+    /// Alt+Up: picks the box around the element picked. Alt+Down: back to the
+    /// one it was picked from.
+    pub(super) fn manual_step(self, up: bool, in_page: bool) {
+        let m = self.tools.manual;
+        let Some(now) = m.selected.get_untracked() else {
+            return;
+        };
+        if up {
+            let next = self.tools.inspected.with_untracked(|i| {
+                let i = i.as_ref()?;
+                let kind = strip::ElementKind::of(&i.tag, i.text_only, &i.facts);
+                let all = Around::of(kind, i).all;
+                // Pressed twice: the page has not told of the first one yet.
+                let from = match i.el == now {
+                    true => 0,
+                    false => all.iter().position(|p| *p == now)? + 1,
+                };
+                all.get(from).cloned()
+            });
+            if let Some(next) = next {
+                self.manual_outer(&next, in_page);
+            }
+            return;
+        }
+        let mut below = m.below.get_value();
+        if let Some(back) = below.pop() {
+            self.manual_select(&back, false);
+            m.below.set_value(below);
+            if !in_page {
+                super::focus::focus_testid_next_frame("tool-panel");
+            }
+        }
+    }
+
+    /// The picture `src` for the element picked, a change to save.
+    pub(super) fn choose_picture(self, src: String) {
+        let m = self.tools.manual;
+        if let Some(el) = m.selected.get_untracked() {
+            m.unsure_pictures.update_value(|u| u.retain(|e| *e != el));
+        }
+        m.src.set(src);
+        // Before the preview ends: the page goes from the one to the other.
+        self.show_pictures();
+        m.preview.end();
+    }
+
+    /// The page loaded: shows the pictures chosen on the elements that are
+    /// still where they were. An agent may have written another one there.
+    fn find_pictures(self) {
+        let m = self.tools.manual;
+        let Some(file) = self.active_untracked() else {
+            return;
+        };
+        let chosen = m.chosen_pictures(&file);
+        m.unsure_pictures
+            .set_value(chosen.iter().map(|(el, ..)| el.clone()).collect());
+        m.picture_load.update_value(|n| *n = n.wrapping_add(1));
+        let load = m.picture_load.get_value();
+        let path = format!("{}/source-element", self.base());
+        let page = Some(self.tools.page_tag());
+        let work = async move {
+            let mut there = Vec::new();
+            for (el, book, _) in chosen {
+                let req = SourceElementRequest {
+                    file: file.clone(),
+                    selector: el.to_send().to_owned(),
+                    page: page.clone(),
+                    place_only: true,
+                    ..SourceElementRequest::default()
+                };
+                let now = api::post::<_, SourceElementResponse>(&path, &req).await;
+                if now.is_ok_and(|now| book.is_for(&now)) {
+                    there.push(el);
+                }
+            }
+            there
+        };
+        self.tasks.spawn_then(work, move |there| {
+            if m.picture_load.get_value() == load {
+                m.unsure_pictures
+                    .update_value(|u| u.retain(|el| !there.contains(el)));
+                self.show_pictures();
+            }
+        });
+    }
+
+    /// The page shows the pictures chosen for its elements and not saved.
+    pub(super) fn show_pictures(self) {
+        let m = self.tools.manual;
+        let Some(file) = self.active_untracked() else {
+            return;
+        };
+        let chosen = m.chosen_pictures(&file).into_iter();
+        let mut all: Vec<_> = m.unsure_pictures.with_value(|unsure| {
+            let sure = chosen.filter(|(el, ..)| !unsure.contains(el));
+            sure.map(|(el, _, src)| (el, src)).collect()
+        });
+        for one in m.saved_pictures.get_value() {
+            if !all.iter().any(|(el, _)| *el == one.0) {
+                all.push(one);
+            }
+        }
+        if m.pictures.with_value(|was| *was != all) {
+            bridge::post_main(&pb::pictures(&all));
+            m.pictures.set_value(all);
+        }
+    }
+
+    /// Out of edit mode the page shows what it has.
+    pub(super) fn hide_pictures(self) {
+        let m = self.tools.manual;
+        let was = m.pictures.try_update_value(std::mem::take);
+        if was.is_some_and(|was| !was.is_empty()) {
+            bridge::post_main(&pb::pictures(&[]));
         }
     }
 
@@ -1355,11 +1553,13 @@ impl StudioCtx {
                 }
                 // The user may have typed that text, and its write is on its
                 // way: no script did, so it is read again after that. The
-                // same while the strip writes this file and what was typed
-                // for the element seems another's: the strip changed it.
+                // same while the strip writes this file and a change of the
+                // element is not answered yet: the source has it, the drafts
+                // do not know, and the answer would then set them back to
+                // what they were at the press.
                 let again = res
                     .as_ref()
-                    .is_ok_and(|el| el.text_by_script || (m.writes(&file) && m.doubts(el)));
+                    .is_ok_and(|el| el.text_by_script || (m.writes(&file) && m.unapplied()));
                 if waited || !again {
                     break res;
                 }
@@ -1391,6 +1591,7 @@ impl StudioCtx {
                 } else {
                     pb::in_source(&shown.el)
                 });
+                self.read_cards(file.clone(), &shown);
             }
             if !res.as_ref().is_ok_and(|el| m.only_moved(el)) {
                 if let Ok(el) = &res {
@@ -1579,6 +1780,8 @@ impl StudioCtx {
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
                     self.styles_written(file, shown, &batch.styles, &load);
+                    // The next element may take the name of one that went.
+                    tools.change_overrides(file, shown, |list| drop_removed(list, &edits));
                     // Last: what was written is found by the names it had.
                     let picked = m.selected.get_untracked();
                     self.follow_places(file, &moved);
@@ -1680,9 +1883,11 @@ impl StudioCtx {
         // The page loaded again before the answer: the styles were put back on
         // it, over the same ones from the source.
         if tools.frame_id() != load {
-            for o in sent {
-                bridge::post_main(&pb::inspect_reset(&o.el, &o.prop));
-            }
+            let sent: Vec<_> = sent
+                .iter()
+                .map(|o| (o.el.clone(), o.prop.clone()))
+                .collect();
+            self.post_resets(&sent);
         }
     }
 
@@ -2064,9 +2269,11 @@ impl StudioCtx {
 /// Whether `edit` sets only what the strip has a field for: the address of a
 /// link, a picture and its description.
 fn content_only(edit: &SourceEdit) -> bool {
-    edit.attributes
-        .keys()
-        .all(|name| ["href", "src", "alt"].contains(&name.as_str()))
+    edit.attributes.keys().all(|name| match name.as_str() {
+        "href" | "src" | "alt" => true,
+        "srcset" | "sizes" => edit.whole_picture,
+        _ => false,
+    })
 }
 
 #[cfg(test)]

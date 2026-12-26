@@ -404,7 +404,7 @@ fn spawn_settle(
                 }
                 let now = Instant::now();
                 let due = settle.take_due(now);
-                for event in classify(&root, due, &mut known) {
+                for event in classify(&root, due, &mut known, cfg!(target_os = "linux")) {
                     let _ = tx.send(event);
                 }
                 if settle.take_rescan(now) {
@@ -421,11 +421,25 @@ fn spawn_settle(
 /// `known` holds files already reported as present: FSEvents keeps the
 /// "created" flag on a fresh file's next writes, so a create counts as `add`
 /// only the first time.
+///
+/// `watched_late`: a new folder is watched only once its own event came
+/// (inotify), so a file put in it at once has none. It is told with the folder.
 fn classify(
     root: &Path,
-    settled: Vec<(String, bool)>,
+    mut settled: Vec<(String, bool)>,
     known: &mut HashSet<String>,
+    watched_late: bool,
 ) -> Vec<ProjectEvent> {
+    if watched_late {
+        let mut untold = Vec::new();
+        for (path, _) in settled.iter().filter(|(_, created)| *created) {
+            files_in(root, &root.join(path), &mut untold);
+        }
+        untold.retain(|path| !known.contains(path));
+        settled.extend(untold.into_iter().map(|path| (path, true)));
+        settled.sort();
+        settled.dedup_by(|b, a| b.0 == a.0);
+    }
     settled
         .into_iter()
         .filter_map(|(path, created)| {
@@ -441,6 +455,25 @@ fn classify(
             Some(ProjectEvent::FileChanged { path, kind })
         })
         .collect()
+}
+
+/// The files under `dir`, by their path in the project: none for a file, or for
+/// a link to a folder.
+fn files_in(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let full = entry.path();
+        let Some(path) = project_path(root, &full) else {
+            continue;
+        };
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => files_in(root, &full, out),
+            Ok(kind) if kind.is_file() => out.push(path),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -682,5 +715,45 @@ mod tests {
         );
         let extra = tokio::time::timeout(DEBOUNCE * 2, rx.recv()).await;
         assert!(extra.is_err(), "one burst, a second event: {extra:?}");
+    }
+
+    #[test]
+    fn a_file_put_in_a_new_folder_at_once_is_told_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("assets/icons")).unwrap();
+        std::fs::create_dir_all(root.join("assets/node_modules")).unwrap();
+        for file in [
+            "a.png",
+            "told.png",
+            "icons/b.svg",
+            ".DS_Store",
+            "node_modules/c.js",
+        ] {
+            std::fs::write(root.join("assets").join(file), "x").unwrap();
+        }
+        let settled = || {
+            ["assets", "assets/told.png"]
+                .map(|p| (p.to_owned(), true))
+                .to_vec()
+        };
+        let told = |known: &mut HashSet<String>, late| -> Vec<String> {
+            let one = |e| match e {
+                ProjectEvent::FileChanged { path, kind } => format!("{path} {kind:?}"),
+                other => format!("{other:?}"),
+            };
+            let events = classify(root, settled(), known, late);
+            events.into_iter().map(one).collect()
+        };
+        let all = [
+            "assets/a.png Add",
+            "assets/icons/b.svg Add",
+            "assets/told.png Add",
+        ];
+        let mut known = HashSet::new();
+        assert_eq!(told(&mut known, true), all);
+        // The folder told again: its files are known.
+        assert_eq!(told(&mut known, true), ["assets/told.png Change"]);
+        assert_eq!(told(&mut HashSet::new(), false), all[2..]);
     }
 }

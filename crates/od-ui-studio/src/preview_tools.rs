@@ -285,6 +285,16 @@ fn take_answers(tried: &mut [Override], now: &[Override]) -> bool {
     waits
 }
 
+/// What was tried on an element that `edits` removed, and on what was in it,
+/// went with it.
+pub(super) fn drop_removed(list: &mut Vec<Override>, edits: &[ElementEdit]) {
+    let gone = |el: &ElementName| {
+        let mut removed = edits.iter().filter(|e| e.edit.remove);
+        removed.any(|e| e.el == *el || e.el.holds(el))
+    };
+    list.retain(|o| !gone(&o.el));
+}
+
 /// Takes out the overrides that `sent` wrote; one set to another value
 /// since stays.
 pub(super) fn drop_sent(overrides: &mut Vec<Override>, sent: &[Override]) {
@@ -446,7 +456,7 @@ const MARKS: usize = 16;
 /// Asks for the element `el` of `file` in the source `page`. A read
 /// always says what the page shows, its `tag` and `text`: without them the
 /// daemon cannot tell an element that a script made again (#704).
-fn place_request(
+pub(super) fn place_request(
     page: &str,
     file: &str,
     el: &ElementName,
@@ -1161,14 +1171,18 @@ fn keyed(msg_key: Option<&str>, key: Option<&str>) -> bool {
 /// was being typed (the preview e2e's `manual-apply-style` flake).
 fn same_inspected(a: &Inspected, b: &Inspected) -> bool {
     // Drawn again by a script, it takes styles by its new selector.
+    let cards = || a.cards.iter().zip(&b.cards);
     !a.el.renamed(&b.el)
+        && !cards().any(|(a, b)| a.el.renamed(&b.el))
         && Inspected {
             key: None,
             rest: false,
+            calm: false,
             ..a.clone()
         } == Inspected {
             key: None,
             rest: false,
+            calm: false,
             ..b.clone()
         }
 }
@@ -1281,6 +1295,7 @@ impl Stepped {
             expect_text,
             expect_tag: _,
             expect_place: _,
+            whole_picture: _,
         } = edit;
         if *remove || outer_html.is_some() {
             return Self::Told;
@@ -1919,18 +1934,19 @@ impl StudioCtx {
         match msg {
             BridgeMsg::InspectResult(i) => {
                 if keyed(i.key.as_deref(), tools.edit_key.get_value().as_deref()) {
-                    if i.rest {
+                    if i.calm {
                         tools.manual.colors_at_rest(i);
                     }
                     let unchanged = tools
                         .inspected
                         .with_untracked(|was| was.as_ref().is_some_and(|w| same_inspected(w, i)));
                     if !unchanged {
-                        tools.inspected.set(Some(i.clone()));
+                        tools.inspected.set(Some((**i).clone()));
                     }
                     tools.answered(|o| {
-                        let same = o.el == i.el && i.overrides.get(&o.prop) == Some(&o.value);
-                        same.then(|| i.kept.contains(&o.prop))
+                        let seen = i.seen(&o.el)?;
+                        let same = seen.overrides.get(&o.prop) == Some(&o.value);
+                        same.then(|| seen.kept.contains(&o.prop))
                     });
                     if tools.tool.get_untracked() == Some(Tool::Edit) && !i.rest {
                         self.manual_inspected(i);
@@ -1947,6 +1963,16 @@ impl StudioCtx {
                 if keyed(s.key.as_deref(), tools.edit_key.get_value().as_deref()) {
                     let shown = tools.inspected.get_untracked();
                     tools.manual.sizes_read(s, shown.as_ref());
+                }
+            }
+            BridgeMsg::Place(p) => {
+                if keyed(p.key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    tools.manual.clear.told(p);
+                }
+            }
+            BridgeMsg::SpaceDrag(d) => {
+                if keyed(d.key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    self.space_dragged(d);
                 }
             }
             BridgeMsg::A11yResult(res) => {
@@ -2010,6 +2036,11 @@ impl StudioCtx {
                     self.presenting.set(false);
                 } else if tools.tool.get_untracked() == Some(Tool::Edit) {
                     self.edit_back(true);
+                }
+            }
+            BridgeMsg::EditStep { up } => {
+                if tools.tool.get_untracked() == Some(Tool::Edit) {
+                    self.manual_step(*up, true);
                 }
             }
             BridgeMsg::Tweaks { tweaks } => {
@@ -2284,37 +2315,68 @@ impl StudioCtx {
         bridge::post_main(&pb::inspect(el));
     }
 
-    /// Tries `value` for `prop` of `el`, the element picked. `false`: it is
-    /// no value of that property, and nothing changes.
-    pub(super) fn set_override(self, el: &ElementName, prop: &str, value: &str) -> bool {
-        let Some(shown) = self
-            .tools
-            .inspected
-            .get_untracked()
-            .filter(|i| i.el == *el && !i.missing)
-        else {
+    /// Tries `styles`, each a property and its value, in one step: on the
+    /// element picked and on the cards that change with it. All of them, or
+    /// none (`false`): one is no value of its property.
+    pub(super) fn set_overrides(self, styles: &[(ElementName, &'static str, String)]) -> bool {
+        let Some(shown) = self.tools.inspected.get_untracked() else {
             return false;
         };
-        // The controls keep the name they were drawn with; a script may have
-        // drawn the element again since.
-        let el = &shown.el;
-        if !css_takes(prop, strip::plain_value(value)) {
-            return false;
+        let m = self.tools.manual;
+        let several = styles.iter().any(|(el, ..)| *el != shown.el);
+        let together = if several { m.cards.press() } else { 0 };
+        let mut tried = Vec::new();
+        for (el, prop, value) in styles {
+            // The controls keep the name they were drawn with; a script may
+            // have drawn the element again since.
+            let Some(seen) = shown.seen(el) else {
+                return false;
+            };
+            if !css_takes(prop, strip::plain_value(value)) {
+                return false;
+            }
+            let el = seen.el;
+            let (place, scripted) = if *el == shown.el {
+                let place = m.place_of(el);
+                (place, place.is_some() && m.scripted(el))
+            } else {
+                let known = m.cards.known(el);
+                (
+                    known.as_ref().map(|k| k.place),
+                    known.is_some_and(|k| k.scripted),
+                )
+            };
+            tried.push(Override {
+                el: el.clone(),
+                prop: (*prop).to_owned(),
+                value: value.clone(),
+                tag: seen.tag.to_owned(),
+                scripted,
+                text: seen.text.to_owned(),
+                place,
+                unfollowed: false,
+                asked: true,
+                together,
+            });
         }
-        bridge::post_main(&pb::inspect_set(el, prop, value));
-        let known = self.tools.manual.place_of(el);
-        let one = Override {
-            el: el.clone(),
-            prop: prop.to_owned(),
-            value: value.to_owned(),
-            tag: shown.tag,
-            scripted: known.is_some() && self.tools.manual.scripted(el),
-            text: shown.text,
-            place: known,
-            unfollowed: false,
-            asked: true,
-        };
-        self.tools.overrides.update(|list| try_style(list, one));
+        match &tried[..] {
+            [] => return true,
+            [one] if one.el == shown.el => {
+                bridge::post_main(&pb::inspect_set(&one.el, &one.prop, &one.value));
+            }
+            all => {
+                let items: Vec<_> = all
+                    .iter()
+                    .map(|o| (o.el.clone(), o.prop.as_str(), o.value.clone()))
+                    .collect();
+                bridge::post_main(&pb::inspect_set_many(&shown.el, &items));
+            }
+        }
+        self.tools.overrides.update(|list| {
+            for one in tried {
+                try_style(list, one);
+            }
+        });
         true
     }
 
@@ -2322,22 +2384,52 @@ impl StudioCtx {
     /// `next` is picked: they are no change, and nothing says so any more.
     pub(super) fn drop_unfollowed(self, next: Option<&ElementName>) {
         let gone = |o: &Override| o.unfollowed && Some(&o.el) != next;
-        let left: Vec<Override> = self
-            .tools
-            .overrides
-            .with_untracked(|l| l.iter().filter(|o| gone(o)).cloned().collect());
-        for o in left {
-            self.reset_override(&o.el, &o.prop);
-        }
+        let left: Vec<_> = self.tools.overrides.with_untracked(|l| {
+            let gone = l.iter().filter(|o| gone(o));
+            gone.map(|o| (o.el.clone(), o.prop.clone())).collect()
+        });
+        self.reset_overrides(&left);
     }
 
     pub(super) fn reset_override(self, el: &ElementName, prop: &str) {
-        let shown = self.tools.inspected.get_untracked().map(|i| i.el);
-        let now = shown.as_ref().filter(|i| *i == el).unwrap_or(el);
-        bridge::post_main(&pb::inspect_reset(now, prop));
-        self.tools
-            .overrides
-            .update(|list| list.retain(|o| !(o.el == *el && o.prop == prop)));
+        self.reset_overrides(&[(el.clone(), prop.to_owned())]);
+    }
+
+    /// Takes the styles tried `gone` back, in one step. The page answers for
+    /// the element inspected, also when they are of others: an answer for
+    /// another one would take the controls away.
+    pub(super) fn reset_overrides(self, gone: &[(ElementName, String)]) {
+        if gone.is_empty() {
+            return;
+        }
+        self.post_resets(gone);
+        self.tools.overrides.update(|list| {
+            list.retain(|o| !gone.iter().any(|(el, prop)| o.el == *el && o.prop == *prop));
+        });
+    }
+
+    /// The page alone puts `gone` back.
+    pub(super) fn post_resets(self, gone: &[(ElementName, String)]) {
+        let shown = self.tools.inspected.get_untracked();
+        let now = |el: &ElementName| {
+            let seen = shown.as_ref().and_then(|i| i.seen(el));
+            seen.map_or_else(|| el.clone(), |s| s.el.clone())
+        };
+        let items: Vec<_> = gone
+            .iter()
+            .map(|(el, prop)| (now(el), prop.as_str()))
+            .collect();
+        let Some(lead) = shown
+            .as_ref()
+            .map(|i| &i.el)
+            .or(items.first().map(|i| &i.0))
+        else {
+            return;
+        };
+        bridge::post_main(&match &items[..] {
+            [(el, prop)] if el == lead => pb::inspect_reset(el, prop),
+            items => pb::inspect_reset_many(lead, items),
+        });
     }
 
     pub(super) fn reset_all_overrides(self) {
@@ -4232,6 +4324,30 @@ mod tests {
         let all = [text, html, gone, style, attributes];
         let all = all.map(|edit| ElementEdit::new(named("p"), edit));
         assert_eq!(text_steps(&all), [step], "the page is told of texts only");
+    }
+
+    /// Three cards changed together, and the second one deleted (#696): the
+    /// third takes its name, and only its own style.
+    #[test]
+    fn a_style_goes_with_the_element_that_is_deleted() {
+        let on = |el: &str| Override {
+            el: ElementName::of_source(el),
+            prop: "padding".into(),
+            ..Override::default()
+        };
+        let mut list = ["a:1", "a:2", "a:2 > p:1", "a:3"].map(on).to_vec();
+        let remove = |remove| SourceEdit {
+            remove,
+            ..SourceEdit::default()
+        };
+        let second = ElementName::of_source("a:2");
+        drop_removed(
+            &mut list,
+            &[ElementEdit::new(second.clone(), remove(false))],
+        );
+        assert_eq!(list.len(), 4);
+        drop_removed(&mut list, &[ElementEdit::new(second, remove(true))]);
+        assert_eq!(list, ["a:1", "a:3"].map(on));
     }
 
     /// New HTML in the page: a style goes to the name, the tag and the text

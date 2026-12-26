@@ -1,7 +1,7 @@
 //! The ruler of the Edit strip (#696), for a size or a space. Its marks and
 //! where it stops are in [`crate::ruler`].
 
-use super::edit_preview::Styles;
+use super::edit_preview::value_styles;
 use super::edit_strip::{tried, try_value};
 use super::studio::StudioCtx;
 use super::tasks::live;
@@ -13,6 +13,19 @@ use leptos::html::Div;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+/// The handle as it was pressed.
+#[derive(Clone, Copy)]
+struct Grab {
+    /// Where the pointer was, and how far from the middle of the handle.
+    x: f64,
+    off: f64,
+    /// The size that it was at.
+    from: f64,
+}
+
+/// A press moves the pointer less than this, in pixels: it is no drag.
+const STILL: f64 = 3.0;
+
 /// What `el` has for `prop`: the size of the ruler while it is dragged, then
 /// the one tried, then what the page shows.
 pub(super) fn reading(ctx: StudioCtx, el: &ElementName, prop: &'static str) -> Memo<Reading> {
@@ -21,18 +34,27 @@ pub(super) fn reading(ctx: StudioCtx, el: &ElementName, prop: &'static str) -> M
         if let Some((_, at)) = ctx.tools.manual.preview.drag.get().filter(|d| d.0 == prop) {
             return Reading::One(at);
         }
+        size_now(ctx, &el, prop)
+    })
+}
+
+/// What `el`, the element picked, has for `prop`, with the cards that change
+/// with it: the size tried, else what the page shows.
+pub(super) fn size_now(ctx: StudioCtx, el: &ElementName, prop: &str) -> Reading {
+    let of = |el: ElementName| {
         let one = tried(ctx, &el, prop).map(|o| Reading::of(strip::plain_value(&o.value)));
         // Typed in another unit (`3em`): the page says how many pixels.
         one.filter(|r| !matches!(r, Reading::Other(_)))
             .unwrap_or_else(|| shown(ctx, &el, prop))
-    })
+    };
+    Reading::all(ctx.targets(el).into_iter().map(of).collect())
 }
 
 /// What the page shows for `prop` of `el`.
 fn shown(ctx: StudioCtx, el: &ElementName, prop: &str) -> Reading {
     let value = ctx.tools.inspected.with(|i| {
-        let i = i.as_ref().filter(|i| i.el == *el)?;
-        i.styles.get(prop).map(|v| strip::rounded(v))
+        let seen = i.as_ref()?.seen(el)?;
+        seen.styles.get(prop).map(|v| strip::rounded(v))
     });
     Reading::of(&value.unwrap_or_default())
 }
@@ -43,7 +65,8 @@ pub(super) fn size_words(prop: &'static str, now: Memo<Reading>) -> impl IntoVie
         Reading::Mixed(_) => t(T::EditMixed).to_owned(),
         now => now.words(""),
     };
-    view! { <span class="strip-size" data-testid=format!("manual-size-{prop}")>{words}</span> }
+    let mixed = move || now.with(|n| matches!(n, Reading::Mixed(_)));
+    view! { <span class="strip-size" class:strip-mixed=mixed data-testid=format!("manual-size-{prop}")>{words}</span> }
 }
 
 /// The ruler of `props`, which are all set to one size.
@@ -63,7 +86,11 @@ pub(super) fn ruler(
     let size = super::studio::observe_size(track);
     // None until the page told its sizes and the width is known: a mark that
     // moved would not be the one pressed.
-    let scale = Memo::new(move |_| {
+    let scale = Memo::new(move |before: Option<&Option<Scale>>| {
+        // Nor one that moved in a drag.
+        if let Some(before) = before.filter(|b| b.is_some() && drag.get().is_some()) {
+            return before.clone();
+        }
         let width = size.get().0;
         m.sizes.with(|s| {
             let s = s.as_ref().filter(|_| width > 0.0)?;
@@ -75,12 +102,28 @@ pub(super) fn ruler(
             Some(Scale::new(prop, icon, s.page.deck, &had, used, width))
         })
     });
-    // Before it was changed, for the band between the two.
+    Effect::new(move |_| m.handles.ruler(prop, scale.get()));
+    on_cleanup(move || m.handles.ruler(prop, None));
+    // What the page has with nothing tried, for the band between the two: after
+    // a Save not what it had when it was picked. None where cards that change
+    // together had other sizes.
     let was = Memo::new(move |_| {
-        el.with_value(|el| tried(ctx, el, prop))?;
-        let had = m.sizes.with(|s| s.as_ref()?.first.get(prop).cloned())?;
-        Reading::of(&had).from()
+        let of = |el: ElementName| {
+            tried(ctx, &el, prop)?;
+            ctx.tools.inspected.with(|i| {
+                let seen = i.as_ref()?.seen(&el)?;
+                Some(Reading::of(&strip::rounded(seen.before.get(prop)?)))
+            })
+        };
+        let targets = el.with_value(|el| ctx.targets(el));
+        let several = targets.len() > 1;
+        let all: Option<Vec<Reading>> = targets.into_iter().map(of).collect();
+        match Reading::all(all?) {
+            Reading::Mixed(_) if several => None,
+            was => was.from(),
+        }
     });
+    let grab = StoredValue::new(None::<Grab>);
 
     let set = move |to: f64| {
         refused.set(!try_value(
@@ -90,25 +133,41 @@ pub(super) fn ruler(
             &format!("{}px", short(to)),
         ));
     };
+    // The value at the pointer; the handle goes along from where it was
+    // pressed. With Shift, as with the arrow keys, by one pixel each.
     let at_pointer = move |ev: &web_sys::PointerEvent| {
-        let track = track.get_untracked()?;
-        let line = track.get_bounding_client_rect();
+        let x = f64::from(ev.client_x());
+        let line = track.get_untracked()?.get_bounding_client_rect();
         let scale = scale.get_untracked()?;
-        let at = (f64::from(ev.client_x()) - line.left()) / line.width().max(1.0);
-        Some(scale.stop(at, line.width()))
+        let held = grab.get_value();
+        if let Some(g) = held.filter(|_| ev.shift_key()) {
+            return Some((g.from + x - g.x).round().clamp(scale.low(), scale.high()));
+        }
+        let x = x - held.map_or(0.0, |g| g.off);
+        Some(scale.stop((x - line.left()) / line.width().max(1.0), line.width()))
+    };
+    // Whether the press at `ev` is on the handle, and where on it.
+    let on_handle = move |ev: &web_sys::PointerEvent| {
+        let Reading::One(from) = now.get_untracked() else {
+            return None;
+        };
+        let line = track.get_untracked()?.get_bounding_client_rect();
+        let x = f64::from(ev.client_x());
+        let off = scale
+            .get_untracked()?
+            .grip(from, x - line.left(), line.width())?;
+        Some(Grab { x, off, from })
     };
     let drag_to = move |to: f64| {
         if drag.get_untracked() == Some((prop, to)) {
             return;
         }
         drag.set(Some((prop, to)));
-        let styles: Styles = props
-            .iter()
-            .map(|p| (*p, format!("{}px", short(to))))
-            .collect();
-        el.with_value(|el| ctx.preview_now(el, &styles));
+        let size = format!("{}px", short(to));
+        ctx.preview_now(&el.with_value(|el| value_styles(ctx, el, props, &size)));
     };
     let down = move |ev: web_sys::PointerEvent| {
+        grab.set_value(None);
         let Some(to) = at_pointer(&ev).filter(|_| ev.button() == 0 && ev.is_primary()) else {
             return;
         };
@@ -122,9 +181,22 @@ pub(super) fn ruler(
         }
         refused.set(false);
         m.preview.end();
-        drag_to(to);
+        let held = on_handle(&ev);
+        grab.set_value(held);
+        // The handle alone, pressed and let go, changes nothing.
+        match held {
+            Some(g) => drag.set(Some((prop, g.from))),
+            None => drag_to(to),
+        }
     };
     let moved = move |ev: web_sys::PointerEvent| {
+        let still = |g: Grab| {
+            drag.with_untracked(|d| d.is_some_and(|d| d.1 == g.from))
+                && (f64::from(ev.client_x()) - g.x).abs() < STILL
+        };
+        if grab.get_value().is_some_and(still) {
+            return;
+        }
         if drag.with_untracked(|d| d.is_some_and(|d| d.0 == prop))
             && let Some(to) = at_pointer(&ev)
         {

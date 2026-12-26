@@ -1881,6 +1881,15 @@ impl StudioCtx {
         if self.switcher_open.get_untracked() || is_editing(ev) || in_modal(ev) {
             return;
         }
+        if matches!(key.as_str(), "ArrowUp" | "ArrowDown")
+            && ev.alt_key()
+            && !modifier
+            && self.tools.tool.get_untracked() == Some(Tool::Edit)
+        {
+            ev.prevent_default();
+            self.manual_step(key == "ArrowUp", false);
+            return;
+        }
         if key == "Escape" {
             if self.presenting.get_untracked() {
                 self.presenting.set(false);
@@ -2887,7 +2896,10 @@ fn PreviewPane(ctx: StudioCtx, strip_docks: Memo<bool>) -> impl IntoView {
                 })
             };
             view! {
-                <div class="frame-zoom" style=frame_box>
+                <div class="frame-zoom" style=frame_box style:translate=move || {
+                    let up = ctx.tools.manual.clear.up.get();
+                    (up > 0.0).then(|| format!("0 -{up}px"))
+                }>
                 <div class="frame-wrap" style=frame_inner>
                     // No allow-same-origin: artifact scripts run in an
                     // opaque origin and cannot call the daemon API.
