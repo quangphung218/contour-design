@@ -16,6 +16,7 @@ use super::studio::StudioCtx;
 use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
 use crate::manual_model::{self as mm, DraftBook, History, Step};
+use crate::names::Around;
 use crate::page_colors::{self, DesignColors, Swatch};
 use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override, PageColors, PageSizes};
 use crate::strip;
@@ -282,6 +283,8 @@ pub struct Manual {
     /// The colours of the project's design system.
     pub design: RwSignal<Option<DesignColors>>,
     pub selected: RwSignal<Option<ElementName>>,
+    /// The elements left for the box around each: the way back down.
+    below: StoredValue<Vec<ElementName>>,
     /// The picked element as the source has it, once read.
     pub element: RwSignal<Option<Result<SourceElementResponse, Unread>>>,
     /// "All properties" is open; closed each time edit mode starts.
@@ -372,6 +375,7 @@ impl Manual {
             clear: Clear::new(),
             design: RwSignal::new(None),
             selected: RwSignal::new(None),
+            below: StoredValue::new(Vec::new()),
             element: RwSignal::new(None),
             all_open: RwSignal::new(false),
             view: RwSignal::new(View::Props),
@@ -436,6 +440,7 @@ impl Manual {
         self.sizes.set(None);
         self.at_rest.set_value(false);
         self.selected.set(None);
+        self.below.set_value(Vec::new());
         self.typed.set(None);
         self.found_text.set_value(None);
         self.element.set(None);
@@ -1302,6 +1307,54 @@ impl StudioCtx {
         // Once for a pick: the same element keeps the ones it has.
         if m.colors.with_untracked(Option::is_none) {
             bridge::post_main(&pb::page_colors_request(el));
+        }
+    }
+
+    /// Picks `el`, a box around the element picked. The page stays where it is,
+    /// as the element is in it.
+    pub(super) fn manual_outer(self, el: &ElementName, in_page: bool) {
+        let m = self.tools.manual;
+        let mut below = m.below.get_value();
+        below.extend(m.selected.get_untracked());
+        self.manual_select(el, false);
+        m.below.set_value(below);
+        if !in_page {
+            // The button or the control that had the focus went.
+            super::focus::focus_testid_next_frame("tool-panel");
+        }
+    }
+
+    /// Alt+Up: picks the box around the element picked. Alt+Down: back to the
+    /// one it was picked from.
+    pub(super) fn manual_step(self, up: bool, in_page: bool) {
+        let m = self.tools.manual;
+        let Some(now) = m.selected.get_untracked() else {
+            return;
+        };
+        if up {
+            let next = self.tools.inspected.with_untracked(|i| {
+                let i = i.as_ref()?;
+                let kind = strip::ElementKind::of(&i.tag, i.text_only, &i.facts);
+                let all = Around::of(kind, i).all;
+                // Pressed twice: the page has not told of the first one yet.
+                let from = match i.el == now {
+                    true => 0,
+                    false => all.iter().position(|p| *p == now)? + 1,
+                };
+                all.get(from).cloned()
+            });
+            if let Some(next) = next {
+                self.manual_outer(&next, in_page);
+            }
+            return;
+        }
+        let mut below = m.below.get_value();
+        if let Some(back) = below.pop() {
+            self.manual_select(&back, false);
+            m.below.set_value(below);
+            if !in_page {
+                super::focus::focus_testid_next_frame("tool-panel");
+            }
         }
     }
 

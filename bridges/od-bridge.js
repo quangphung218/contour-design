@@ -3299,6 +3299,8 @@
       kept: Object.keys(own).filter(function (p) { return own[p].kept; }),
       mobile: smallScreenProps(el),
       facts: factsOf(el),
+      name: nameOf(el),
+      around: around(el),
       alike: near,
       rest: !!rest,
       calm: !bare && !pointerIn && !el.matches(':hover') && !changesColour(el)
@@ -3318,6 +3320,51 @@
       type: 'od:place', key: EDIT_KEY, selector: selector, element: key,
       left: r.left, top: r.top, right: r.right, bottom: r.bottom
     });
+  }
+
+  // What `el` is called by the page: its first heading, its label, and its
+  // number among those like it, for one with neither. As text: the host puts
+  // it into its own page.
+  var MAX_NAME = 300;
+  function nameOf(el) {
+    var heading = '';
+    [].some.call(el.querySelectorAll('h1,h2,h3,h4,h5,h6'), function (h) {
+      return (heading = lineOf(h.innerText || h.textContent));
+    });
+    var list = deckAnnounced ? slides() : [];
+    var like = list.indexOf(el) !== -1 ? list : el.localName === 'section' ? document.getElementsByTagName('section')
+      : [].filter.call(el.parentElement ? el.parentElement.children : [], function (o) {
+        return o.tagName === el.tagName && o.className === el.className;
+      });
+    return {
+      heading: heading,
+      label: lineOf(el.getAttribute('data-od-label')) || lineOf(el.getAttribute('aria-label')),
+      number: [].indexOf.call(like, el) + 1
+    };
+  }
+
+  function lineOf(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
+  }
+
+  // The boxes around `el`, the nearest first. `same`: as large as the one in it.
+  var MAX_AROUND = 40;
+  function around(el) {
+    var out = [];
+    var inner = el.getBoundingClientRect();
+    for (var p = el.parentElement; p && p !== document.body && p !== document.documentElement && out.length < MAX_AROUND; p = p.parentElement) {
+      var r = p.getBoundingClientRect();
+      out.push({
+        selector: editSelector(p),
+        element: editKey(p),
+        tag: p.tagName.toLowerCase(),
+        facts: factsOf(p),
+        name: nameOf(p),
+        same: r.width > 0 && Math.abs(r.width - inner.width) < 1 && Math.abs(r.height - inner.height) < 1
+      });
+      inner = r;
+    }
+    return out;
   }
 
   // The pointer is on an element as it is picked, so what was read may be its
@@ -4377,6 +4424,13 @@
       if (down) post('od:edit-esc', {});
       return;
     }
+    // To the box around the one picked, and back. A deck does not see them.
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (down) post('od:edit-step', { up: e.key === 'ArrowUp' });
+      return;
+    }
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     var at = keyTarget();
@@ -4720,6 +4774,10 @@
         break;
       case 'od:preview-clear':
         clearPreview();
+        break;
+      case 'od:outline':
+        hovered = null;
+        showOverlay(data.selector ? findEdited(String(data.selector)) : null);
         break;
       case 'od:place-request':
         tellPlace(String(data.selector || ''), keyIn(data));

@@ -11,6 +11,7 @@
 use super::bridge;
 use super::edit_colors::{self, color_field, has_image};
 use super::edit_font::font_field;
+use super::edit_names;
 use super::edit_preview::{Look, guard_preview, look, value_styles};
 use super::edit_ruler::{reading, ruler, size_words};
 use super::focus::{focus_while_open, roving};
@@ -241,7 +242,7 @@ fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
                 not_by_hand(ctx, words, "", shown)
             });
             view! {
-                <span class="strip-kind" data-testid="manual-element" data-tag=p.tag.clone() title=p.el.shown().to_owned()>{t(p.kind.label())}</span>
+                {edit_names::names(ctx, &p.el, p.kind, &p.tag)}
                 {notice}
             }
             .into_any()

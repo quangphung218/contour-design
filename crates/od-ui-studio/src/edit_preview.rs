@@ -74,6 +74,10 @@ impl Preview {
     /// The arrow keys in a group of choices: they move the focus, and what
     /// they come to shows. Enter chooses it.
     pub fn arrows(self, ev: &web_sys::KeyboardEvent) {
+        // To the box around the element (`StudioCtx::manual_step`).
+        if ev.alt_key() {
+            return;
+        }
         self.keys.set_value(true);
         group_keys(ev, false);
         self.keys.set_value(false);

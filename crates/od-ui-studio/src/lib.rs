@@ -10,9 +10,9 @@ use od_ui_core::{
 };
 use od_ui_model::{
     chat, comment_board, element_name, events, file_tree, fuzzy, guide, handoff, highlight, i18n,
-    jury_replay, manual_model, markdown, media_row, mention, models, page_colors, preview_bridge,
-    question_form, ruler, scroll_follow, settings, sketch_model, speaker_notes, strip, toolbox,
-    workspace,
+    jury_replay, manual_model, markdown, media_row, mention, models, names, page_colors,
+    preview_bridge, question_form, ruler, scroll_follow, settings, sketch_model, speaker_notes,
+    strip, toolbox, workspace,
 };
 
 pub mod agent_w3;
@@ -28,6 +28,7 @@ mod doc_view;
 mod edit_colors;
 mod edit_font;
 mod edit_menu;
+mod edit_names;
 mod edit_preview;
 mod edit_ruler;
 mod edit_strip;

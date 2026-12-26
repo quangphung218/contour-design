@@ -2019,6 +2019,11 @@ impl StudioCtx {
                     self.edit_back(true);
                 }
             }
+            BridgeMsg::EditStep { up } => {
+                if tools.tool.get_untracked() == Some(Tool::Edit) {
+                    self.manual_step(*up, true);
+                }
+            }
             BridgeMsg::Tweaks { tweaks } => {
                 let defs = TweakDef::parse_list(tweaks);
                 // Values set before the reload apply again.

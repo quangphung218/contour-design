@@ -1881,6 +1881,15 @@ impl StudioCtx {
         if self.switcher_open.get_untracked() || is_editing(ev) || in_modal(ev) {
             return;
         }
+        if matches!(key.as_str(), "ArrowUp" | "ArrowDown")
+            && ev.alt_key()
+            && !modifier
+            && self.tools.tool.get_untracked() == Some(Tool::Edit)
+        {
+            ev.prevent_default();
+            self.manual_step(key == "ArrowUp", false);
+            return;
+        }
         if key == "Escape" {
             if self.presenting.get_untracked() {
                 self.presenting.set(false);

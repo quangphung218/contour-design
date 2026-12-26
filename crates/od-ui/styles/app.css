@@ -2181,8 +2181,18 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-lines .btn { flex: none; height: 24px; }
 .typed-text { overflow-wrap: anywhere; }
 .strip-head { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: var(--space-1); height: 42px; padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--color-border-subtle); }
-.strip-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); }
-.strip-kind { flex: none; font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
+.strip-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-1-5); }
+/* A name is cut, the word of its kind never. */
+.strip-kind { flex: 0 1 auto; min-width: min-content; display: grid; grid-template-columns: auto minmax(0, max-content); font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
+.strip-word { flex: none; }
+.strip-own-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.strip-in { flex: none; color: var(--color-text-secondary); font-size: var(--text-sm); }
+.strip-parent { flex: 0 1 auto; display: grid; grid-template-columns: auto minmax(0, max-content); min-width: min-content; height: 24px; padding: 0 var(--space-1); align-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); white-space: nowrap; text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; cursor: pointer; }
+.strip-parent:hover { background: var(--color-fill); color: var(--color-text); }
+.strip-parent:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -1px; }
+.strip-parents { flex: none; }
+.strip-parents-menu { min-width: 160px; max-width: 280px; max-height: 240px; overflow-y: auto; }
+.strip-parents-menu > .menu-item { flex: none; gap: 0; }
 .strip-by-ai { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .strip-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-by-ai .btn { flex: none; }
@@ -2339,6 +2349,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .edit-strip, .side-fab { --strip-height: 199px; }
   .edit-strip .strip-wide { display: none; }
   .edit-strip .strip-narrow { display: inline-flex; }
+  .edit-strip .menu-item.strip-narrow { display: flex; }
+  /* The word of the kind alone; a screen reader still says the name. */
+  .strip-name .strip-own-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .strip-parents-menu .strip-own-name { position: static; width: auto; height: auto; clip-path: none; }
   .edit-strip .strip-narrow.strip-sized { display: inline-grid; }
   .strip-all, .strip-save .btn[data-testid="manual-discard"] { width: var(--control-sm); padding: 0; }
   .strip-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 0; padding: var(--space-1-5) 0; }

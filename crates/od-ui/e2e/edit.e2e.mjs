@@ -303,7 +303,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await s.picked(tag);
       const start = Date.now();
       while (Date.now() - start < 1000) {
-        const name = await id('manual-element').getAttribute('title', { timeout: 1000 }).catch(() => null);
+        const name = await id('manual-element').getAttribute('data-selector', { timeout: 1000 }).catch(() => null);
         const its = await frame.locator(selector).evaluate((e, n) => {
           try { return (e.closest('svg') ?? e).matches(n); } catch { return false; }
         }, name, { timeout: 1000 }).catch(() => false);
@@ -1485,6 +1485,138 @@ Element.prototype.getBoundingClientRect = function () {
     assert.ok(!(await s.colors('color')).includes('#000000'), `black stays: ${await s.colors('color')}`);
     await until(async () => (await s.marks('font-size')).includes(62) || s.marks('font-size'), 'the marks of the page');
     assert.equal(await s.size('font-size'), '62 px');
+  },
+
+  /** What the strip calls an element and the boxes around it: by their heading,
+   * their label or their number, as text; two beside the name at most. */
+  async names(s) {
+    const page = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.card{padding:16px;border:1px solid #ccc;margin:8px 0}header,footer,nav{padding:12px}.in{padding:10px;background:#f6f6f6}
+</style></head><body>
+<header><p id="brand">Tea house</p></header><nav aria-label="Main"><p id="go">Menu</p></nav>
+<section id="first"><div class="full"><h1 id="title">Tea &lt;img src=x onerror=&quot;window.top.__bad=1;window.__bad=1&quot;&gt; house</h1><div class="in"><div class="card" id="green"><h3>Green</h3><div class="in"><p id="leaf">Fresh leaf.</p></div></div><div class="card"><h3>Black</h3></div></div></div></section>
+<section id="second"><p id="alone">No heading here.</p></section>
+<section id="third" data-od-label="Prices"><p id="cost">10 USD</p></section>
+<footer><p id="end">Hanoi</p></footer></body></html>`;
+    s.write('index.html', page);
+    await s.frame.locator('#leaf').waitFor();
+    await s.settled();
+    await s.wide();
+    await s.edit();
+    const own = async () => (await s.id('manual-element').innerText()).trim();
+    const shown = () => s.id('manual-parent').evaluateAll((l) => l.map((b) => b.title));
+    const both = async (selector, tag, name, around) => {
+      await s.pick(selector, tag);
+      await until(async () => (await own()) === name || own(), name);
+      await until(async () => String(await shown()) === String(around) || shown(), `around ${selector}: ${around}`);
+    };
+    const first = 'Section: Tea <img src=x onerror="window.top.__bad=1;window.__bad=1"> house';
+    await both('#leaf', 'p', 'Paragraph', ['Card: Green', first]);
+    assert.equal(await s.page.locator('.strip-in').innerText(), 'in');
+    assert.equal(await s.page.locator('.edit-strip img').count(), 0, 'the heading came in as HTML');
+    assert.equal(await s.page.evaluate(() => window.__bad), undefined);
+    await s.id('manual-parents').click();
+    // `.full` is as large as the inside of its section, not as the section.
+    assert.deepEqual(await s.id('manual-other-parent').evaluateAll((l) => l.filter((b) => b.offsetParent).map((b) => b.textContent)), ['Box', 'Box', 'Box']);
+    assert.equal(await s.id('manual-parents').getAttribute('aria-label'), 'Other boxes around it');
+    await s.page.keyboard.press('Escape');
+    await both('#alone', 'p', 'Paragraph', ['Section 2']);
+    await both('#cost', 'p', 'Paragraph', ['Section: Prices']);
+    await both('#brand', 'p', 'Paragraph', ['Page header']);
+    await both('#go', 'p', 'Paragraph', ['Navigation']);
+    await both('#end', 'p', 'Paragraph', ['Page footer']);
+    // The box itself: its own name.
+    await s.frame.locator('#second').click({ position: { x: 4, y: 4 } });
+    await s.picked('section');
+    await until(async () => (await own()) === 'Section 2' || own(), 'the section itself');
+    assert.equal(await s.id('manual-parent').count(), 0);
+    // As large as the element in it: left out, but not one with a name.
+    s.write('index.html', page.replace('</style>', '#first,.full{padding:0}</style>'));
+    await s.settled();
+    await s.pick('#leaf', 'p');
+    await until(async () => String(await shown()) === String(['Card: Green', first]) || shown(), 'the section stays');
+    await s.id('manual-parents').click();
+    assert.equal(await s.id('manual-other-parent').evaluateAll((l) => l.filter((b) => b.offsetParent).length), 2, 'a box as large as its section');
+    await s.page.keyboard.press('Escape');
+    // A slide by its number.
+    s.write('deck.html', SLIDES.replace('<h2>Part</h2>', '<h2 id="part">Part</h2>'));
+    await s.open('deck.html');
+    await s.frame.locator('#part').waitFor();
+    await s.settled();
+    await both('#part', 'h2', 'Heading', ['Slide 1']);
+  },
+
+  /** The boxes around the element picked: outlined under the pointer, picked by
+   * a click or Alt+Up; Alt+Down goes back. Nothing moves, nothing is lost. */
+  async parents(s) {
+    const inner = '<div class="card" id="green"><h3>Green</h3><p id="leaf">Fresh leaf.</p></div>';
+    const style = '.card{padding:16px;border:1px solid #ccc;width:300px}';
+    await s.show(LANDING.replace('</style>', `${style}#plain{min-height:1500px}</style>`).replace('</section>\n</body>', `${inner}</section>\n</body>`));
+    await s.wide();
+    await s.edit();
+    await s.frame.locator('body').evaluate(() => window.scrollTo(0, 60));
+    await s.pick('#leaf', 'p');
+    const y = await s.frame.locator('body').evaluate(() => window.scrollY);
+    const outline = () => s.frame.locator('html').evaluate(() => {
+      const blue = [...document.querySelectorAll('[data-od-bridge-ui]')].find((e) => /37, 99, 235/.test(e.style.borderColor || e.style.border));
+      if (!blue || blue.style.display === 'none') return null;
+      const [r, on] = [blue.getBoundingClientRect(), [...document.querySelectorAll('[id]')]];
+      return on.find((e) => { const b = e.getBoundingClientRect(); return ['left', 'top', 'width', 'height'].every((k) => Math.abs(b[k] - r[k]) < 1); })?.id ?? 'another';
+    });
+    const parent = (name) => s.page.getByTestId('manual-parent').and(s.page.locator(`[title="${name}"]`));
+    await parent('Section: Our tea').hover();
+    await until(async () => (await outline()) === 'plain' || outline(), 'the section outlined');
+    await parent('Card: Green').hover();
+    await until(async () => (await outline()) === 'green' || outline(), 'the card outlined');
+    await s.id('manual-redo').hover({ force: true });
+    await until(async () => (await outline()) === null || outline(), 'no outline');
+    // Another element with a change that is not saved: it stays.
+    await s.slide('font-size', 30);
+    await until(async () => (await s.changes()) === 1, 'a change');
+    const same = async (tag, name) => {
+      await s.picked(tag);
+      await until(async () => (await s.id('manual-element').getAttribute('title')) === name || s.id('manual-element').getAttribute('title'), name);
+      assert.equal(await s.frame.locator('body').evaluate(() => window.scrollY), y, 'the page scrolled');
+      await until(async () => (await outline()) === null || outline(), `an outline left at ${name}`);
+      assert.deepEqual([await s.changes(), await s.css('#leaf', 'font-size')], [1, '30px'], 'the change went');
+    };
+    await parent('Card: Green').click();
+    await same('div', 'Card: Green');
+    await until(async () => (await s.focus()) === 'tool-panel', 'the focus in the strip');
+    await s.page.keyboard.press('Alt+ArrowUp');
+    await same('section', 'Section: Our tea');
+    await s.page.keyboard.press('Alt+ArrowUp'); // nothing around it
+    await s.page.keyboard.press('Alt+ArrowDown');
+    await same('div', 'Card: Green');
+    await s.page.keyboard.press('Alt+ArrowDown');
+    await same('p', 'Paragraph');
+    await s.page.keyboard.press('Alt+ArrowDown'); // no way further
+    await same('p', 'Paragraph');
+    // Twice at once, before the page told of the first.
+    await s.page.evaluate(() => {
+      for (let i = 0; i < 2; i++) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
+    });
+    await same('section', 'Section: Our tea');
+    // From a control of the strip: the arrow keys of a group are not meant.
+    await s.id('manual-colors-background-color').locator('[tabindex="0"]').focus();
+    await s.page.keyboard.press('Alt+ArrowDown');
+    await same('div', 'Card: Green');
+    // The save writes the change of the element left.
+    await s.id('manual-save').click();
+    await s.has('<p id="leaf" style="font-size: 30px">');
+    await s.settled();
+    // A deck, with the keys pressed in the page: it stays on its slide.
+    const deck = SLIDES.replace('</style>', `${style}</style>`).replace('<h2>Part</h2>', inner)
+      .replace('</body>', '<script>window.__keys=[];const go=(d)=>{const l=[...document.querySelectorAll(".slide")];const i=l.findIndex((x)=>x.classList.contains("active"));l[i].classList.remove("active");l[Math.max(0,Math.min(l.length-1,i+d))].classList.add("active")};for(const t of ["keydown","keyup"])addEventListener(t,(e)=>{window.__keys.push(e.key);if(t==="keydown"&&e.key==="ArrowDown")go(1);if(t==="keydown"&&e.key==="ArrowUp")go(-1)},true)</script></body>');
+    await s.show(deck, 'deck.html');
+    await s.pick('#leaf', 'p');
+    await until(async () => (await s.id('manual-parent').count()) === 2, 'its boxes');
+    for (const [key, tag] of [['ArrowUp', 'div'], ['ArrowUp', 'section'], ['ArrowDown', 'div'], ['ArrowDown', 'p']]) {
+      await s.page.keyboard.press(`Alt+${key}`);
+      await s.picked(tag);
+      assert.equal(await s.frame.locator('.slide.active').getAttribute('id'), 'one', `Alt+${key} moved the deck`);
+    }
+    assert.ok(!(await s.frame.locator('body').evaluate(() => window.__keys)).some((k) => /Arrow/.test(k)), 'the deck saw the keys');
   },
 
   /** The tasks of #696 in as many clicks as it says, with nothing typed or
@@ -3551,7 +3683,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await fresh();
     await again();
     await s.pick('#l p:first-child', 'p');
-    assert.match(await s.id('manual-element').getAttribute('title'), /p:nth-of-type\(1\)$/);
+    assert.match(await s.id('manual-element').getAttribute('data-selector'), /p:nth-of-type\(1\)$/);
   },
 
   /** With no script, a press on each element reads the one it read before
