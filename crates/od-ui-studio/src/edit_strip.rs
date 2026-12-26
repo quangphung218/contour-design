@@ -153,7 +153,9 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
         <aside class="edit-strip" class:all=move || m.all_open.get() data-testid="tool-panel" tabindex="-1"
             aria-label=t(T::Edit) node_ref=node>
             <StripLines ctx=ctx/>
-            <StripHead ctx=ctx what=what/>
+            // A closure: the head is drawn once this function has returned.
+            // Both in one call are 600 KB of the 1 MB stack of the wasm.
+            {move || view! { <StripHead ctx=ctx what=what/> }}
             <div class="strip-body" data-testid="manual-edit-panel">
                 {move || typing.get().then(|| view! {
                     <div class="strip-message" data-testid="edit-typing">
