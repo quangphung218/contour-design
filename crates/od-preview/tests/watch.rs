@@ -250,3 +250,20 @@ async fn polling_fallback_reports_changes() {
     let (path, kind) = next_change(&mut sub, Duration::from_secs(3)).await;
     assert_eq!((path.as_str(), kind), ("poll.html", ChangeKind::Add));
 }
+
+/// On Linux the new folder is not watched yet as the file is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_written_as_its_folder_is_made_is_told() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let hub = native();
+    let mut sub = hub.subscribe("p1", dir.path()).unwrap();
+    quiet(&mut sub).await;
+    for round in 0..5 {
+        let path = format!("assets{round}/icons/a.png");
+        let full = dir.path().join(&path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, "x").unwrap();
+        while next_change(&mut sub, EVENT_WAIT).await.0 != path {}
+    }
+}
