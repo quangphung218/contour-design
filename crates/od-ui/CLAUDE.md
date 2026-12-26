@@ -62,6 +62,12 @@ those tests' doc comments.
    anchors picked on the page it reads, and takes the daemon's answer for them.
    - `../od-ui-studio/src/preview_comments.rs::a_draft_keeps_the_page_it_was_picked_on_and_sends_it`, `::a_draft_follows_its_slide_moved_to_another_place`,
      `::a_draft_of_another_page_is_not_moved_with_the_slides`; e2e `e2e/preview.e2e.mjs` ("deckDraftPage")
+   `StudioCtx::deck` is `None` from the start of each load until the frame reports. So what is on a slide (a pin, a
+   draft) asks `deck_shown` or `shown_slide`, and waits while `slide_unknown`.
+   A still page (`still=1`) has no scripts and never reports: its silence does not make the file a page.
+   Post `od:locate` only for a change of the pins, a new document or a deck report: any other message ends a preview (21).
+   - `../od-ui-studio/src/studio.rs::a_deck_that_loads_again_is_on_the_slide_it_comes_back_on`; e2e `e2e/preview.e2e.mjs` ("deckPins"),
+     `e2e/edit.e2e.mjs` ("slow")
 10. A change in the edit panel belongs to its element of its file (#666): another pick, Esc, a file switch or the mode
     off keeps it (`Manual::put_aside`), a late write, read or upload lands on that element, and it is not applied to an
     element that took the path: `DraftBook::is_for` reads its name, or its text, attributes and place

@@ -1,0 +1,1 @@
+- Decks: a comment pin no longer shows for a moment on another slide while the deck loads again.
