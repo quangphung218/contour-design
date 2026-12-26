@@ -5770,8 +5770,458 @@ async function looks(browser, name) {
   await config({ locale: 'en' });
 }
 
+/** Cards beside each other (#696, part 5). `styles`: the `style` of each;
+ * `more`: other attributes of each. */
+const cardsPage = (styles, { more = '', css = '', inner = (i) => `<h3>Tea ${i + 1}</h3><p>Fresh leaf ${i + 1}.</p>`, end = '' } = {}) => `<!doctype html><html><head><meta charset="utf-8"><style>
+body{font:18px system-ui;margin:24px;background:#eef}.card{box-sizing:border-box;width:240px;padding:12px;background:#ffffff;border:1px solid #ccc}h3,p{margin:0}#sec{padding:28px 40px 60px;background:#dde}${css}
+</style></head><body>
+<h1>Shop</h1><div id="row">
+${styles.map((style, i) => `<div class="card"${more}${style ? ` style="${style}"` : ''}>${inner(i)}</div>`).join('\n')}
+</div>
+<section id="sec"><h2>Part</h2><p>In it.</p></section>${end}
+</body></html>`;
+const EDGE = { position: { x: 4, y: 4 } };
+/** Picks the card `at`, and waits for "This card / All". */
+const pickCard = async (s, at, of = 3) => {
+  await s.frame.locator('.card').nth(at).click(EDGE);
+  await s.picked('div');
+  await until(async () => (await s.frame.locator('.card').nth(at).evaluate((e, n) => { try { return e.matches(n); } catch { return false; } }, await s.id('manual-element').getAttribute('title'))) || s.id('manual-element').getAttribute('title'), `the card ${at} picked`);
+  if (of) await s.page.locator(`[data-testid="manual-cards"][data-count="${of}"]`).waitFor();
+};
+const cardsHave = async (s, prop, want) => until(async () => {
+  const now = await s.frame.locator('.card').evaluateAll((l, p) => l.map((e) => getComputedStyle(e).getPropertyValue(p)), prop).catch((e) => [e.message]);
+  return JSON.stringify(now) === JSON.stringify(want) || JSON.stringify(now);
+}, `${prop} of the cards: ${want}`);
+const dashed = (s) => s.frame.locator('body').evaluate(() => [...document.querySelectorAll('[data-od-bridge-ui]')].filter((b) => b.style.display === 'block' && b.style.borderStyle === 'dashed').length);
+const allCards = async (s, of = 3) => {
+  await s.id('manual-cards-all').click();
+  await until(async () => (await dashed(s)) === of - 1 || dashed(s), 'the other cards outlined');
+};
+/** The edits of the last Save. */
+const lastEdits = (s) => s.writes.at(-1).edits;
+/** The handles of the space on the page, by side. */
+const spaceParts = (s) => s.frame.locator('body').evaluate(() => Object.fromEntries(['top', 'bottom'].map((side) => {
+  const handle = document.querySelector(`[data-od-space=${side}]`);
+  if (!handle || handle.style.display === 'none') return [side, null];
+  const [label, band] = [handle.previousElementSibling, handle.previousElementSibling.previousElementSibling];
+  const r = (e) => { const b = e.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
+  return [side, { handle: r(handle), band: r(band), label: label.textContent, changing: band.dataset.odChanging }];
+})));
+
+Object.assign(CASES, {
+  /** Three cards with other spaces: "Mixed", one change for all, "before"
+   * gives each its own back; one Save, one Undo. A preview is in none of
+   * them. */
+  async cards(s) {
+    const page = cardsPage(['padding: 8px', 'padding: 16px', 'padding: 24px']);
+    await s.show(page.replace('<h1>Shop', '<h1>Tea shop'));
+    const source = s.file();
+    await s.edit();
+    await s.pick('h1', 'h1');
+    assert.equal(await s.id('manual-cards').count(), 0, 'a title has no cards');
+    await pickCard(s, 1);
+    assert.deepEqual(await s.id('manual-cards').getByRole('radio').allInnerTexts(), ['This card', 'All 3']);
+    assert.equal(await s.size('padding'), '16 px');
+    assert.equal(await dashed(s), 0);
+    await allCards(s);
+    await until(async () => (await s.size('padding')) === 'Mixed' || s.size('padding'), '"Mixed"');
+    assert.equal(await s.ruler('padding').getAttribute('aria-valuetext'), 'Mixed: 8, 16, 24');
+    assert.equal(await s.ruler('padding').locator('.ruler-dot').count(), 3, 'a dot for each');
+    assert.equal(await s.ruler('padding').locator('.ruler-handle').count(), 0);
+    assert.equal(await s.changes(), 0, 'the choice alone is no change');
+    // Shown on all three while it is dragged, and nowhere else.
+    await s.drag('padding', 32, true);
+    await cardsHave(s, 'padding-left', ['32px', '32px', '32px']);
+    assert.equal(await s.changes(), 0, 'a preview counted');
+    assert.ok(await s.id('manual-undo').isDisabled(), 'a preview in Undo');
+    assert.equal(s.file(), source, 'a preview in the source');
+    await s.page.keyboard.press('Escape');
+    await cardsHave(s, 'padding-left', ['8px', '16px', '24px']);
+    await s.page.mouse.up();
+    assert.equal(await s.changes(), 0);
+    await s.drag('padding', 32);
+    await cardsHave(s, 'padding-left', ['32px', '32px', '32px']);
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'one change for the three');
+    assert.equal(await s.size('padding'), '32 px');
+    assert.deepEqual(s.errors, []);
+    await s.page.locator('[data-control=InnerSpace]').getByTestId('manual-before').click();
+    await cardsHave(s, 'padding-left', ['8px', '16px', '24px']);
+    assert.equal(await s.changes(), 0);
+    assert.equal(await s.size('padding'), 'Mixed');
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    const before = s.writes.length;
+    await s.id('manual-save').click();
+    await s.has(source.replace(/padding: (8|16|24)px/g, 'padding: 20px'));
+    assert.equal(s.writes.length, before + 1, 'one write');
+    assert.equal(lastEdits(s).length, 3);
+    for (const e of lastEdits(s)) assert.ok(e.expect_place, `no place sent: ${JSON.stringify(e)}`);
+    await s.settled();
+    // "All" stays, and one Undo takes all three back.
+    assert.equal(await s.id('manual-cards-all').getAttribute('aria-checked'), 'true');
+    await s.id('manual-undo').click();
+    await until(async () => s.file() === source || s.file(), 'one Undo for the three');
+    await cardsHave(s, 'padding-left', ['8px', '16px', '24px']);
+    // Another element: "This card" again.
+    await s.pick('h1', 'h1');
+    assert.equal(await dashed(s), 0, 'outlines left');
+    await pickCard(s, 0);
+    assert.equal(await s.id('manual-cards-one').getAttribute('aria-checked'), 'true');
+  },
+
+  /** "This card" and "All" with changes that are not saved: none is lost; by
+   * the keyboard; the way of Tab. */
+  async cardswitch(s) {
+    await s.show(cardsPage(['', '', '']).replace('<h1>Shop', '<h1>Switch'));
+    const source = s.file();
+    await s.edit();
+    await pickCard(s, 1);
+    await s.slide('padding', 16);
+    await cardsHave(s, 'padding-left', ['12px', '16px', '12px']);
+    await allCards(s);
+    await cardsHave(s, 'padding-left', ['12px', '16px', '12px']);
+    assert.equal(await s.size('padding'), 'Mixed');
+    await s.slide('border-radius', 8);
+    await cardsHave(s, 'border-top-left-radius', ['8px', '8px', '8px']);
+    await until(async () => (await s.changes()) === 2 || s.changes(), 'the space of one, the corners of three');
+    await s.id('manual-cards-all').focus();
+    await s.page.keyboard.press('ArrowLeft');
+    await until(async () => (await s.focus()) === 'manual-cards-one' || s.focus(), 'the focus goes along');
+    assert.equal(await s.id('manual-cards-one').getAttribute('aria-checked'), 'true');
+    await cardsHave(s, 'border-top-left-radius', ['8px', '8px', '8px']);
+    assert.equal(await s.changes(), 2, 'a change lost by the switch');
+    assert.equal(await s.size('padding'), '16 px');
+    // One of the three goes its own way: a change more.
+    await s.slide('border-radius', 12);
+    await cardsHave(s, 'border-top-left-radius', ['8px', '12px', '8px']);
+    await until(async () => (await s.changes()) === 3 || s.changes(), 'three changes');
+    // Tab: the cards, Undo (nothing to undo), "All properties", Delete …
+    await s.id('manual-cards-one').focus();
+    const way = [];
+    for (let i = 0; i < 6; i++) {
+      await s.page.keyboard.press('Tab');
+      way.push(await s.focus());
+    }
+    if (s.page.context().browser().browserType().name() === 'chromium') {
+      assert.deepEqual(way.slice(0, 5), ['manual-all', 'manual-delete', 'manual-discard', 'manual-save', 'tool-close']);
+    }
+    await s.id('manual-save').click();
+    const styled = (style) => `<div class="card" style="${style}">`;
+    await until(async () => (s.file().match(/<div class="card" style="[^"]*">/g) ?? []).join() === [styled('border-radius: 8px'), styled('border-radius: 12px; padding: 16px'), styled('border-radius: 8px')].join() || s.file(), 'each its own');
+    await s.settled();
+    await s.id('manual-undo').click();
+    await until(async () => s.file() === source || s.file(), 'one Undo');
+    // Discard takes all of them.
+    await s.settled();
+    await allCards(s);
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    await s.id('manual-discard').click();
+    await cardsHave(s, 'padding-left', ['12px', '12px', '12px']);
+    assert.equal(await s.changes(), 0);
+    assert.equal(s.file(), source);
+  },
+
+  /** Cards that read the same, that share a `data-od-id`, and that a script
+   * drew again: each gets its own. One that a script made is not counted. */
+  async cardstwins(s) {
+    const inner = () => '<h3>Tea</h3>';
+    let title = 0;
+    for (const [what, options] of [
+      ['alike', { inner }],
+      ['one name', { inner, more: ' data-od-id="card"' }],
+      ['drawn again', { end: '<script>row.innerHTML = row.innerHTML; row.dataset.done = 1</script>' }],
+      ['one name, drawn again', { more: ' data-od-id="card"', end: '<script>row.innerHTML = row.innerHTML; row.dataset.done = 1</script>' }],
+      ['one made', { end: '<script>row.insertAdjacentHTML("beforeend", \'<div class="card"><h3>New</h3></div>\')</script>' }],
+    ]) {
+      title += 1;
+      await s.show(cardsPage(['', '', ''], options).replace('<h1>Shop', `<h1>Page ${title}`));
+      const source = s.file();
+      if (title === 1) await s.edit();
+      await pickCard(s, 2);
+      await allCards(s);
+      await s.slide('padding', 20);
+      const more = what === 'one made' ? ['12px'] : [];
+      await cardsHave(s, 'padding-left', ['20px', '20px', '20px', ...more]);
+      await until(async () => (await s.changes()) === 1 || s.changes(), `${what}: one change`);
+      await s.id('manual-save').click();
+      const more2 = options.more ?? '';
+      const want = source.split('\n').map((l) => (l.startsWith(`<div class="card"${more2}>`) ? l.replace(`<div class="card"${more2}>`, `<div class="card"${more2} style="padding: 20px">`) : l)).join('\n');
+      await until(async () => s.file() === want || s.file(), `${what}: written to each`);
+      for (const e of lastEdits(s)) assert.ok(e.expect_place, `${what}: no place sent`);
+      await s.settled();
+      // One of them alone.
+      await s.id('manual-cards-one').click();
+      await s.slide('padding', 24);
+      await s.id('manual-save').click();
+      const lines = want.split('\n');
+      const last = lines.findLastIndex((l) => l.startsWith('<div class="card"'));
+      lines[last] = lines[last].replace('20px', '24px');
+      await until(async () => s.file() === lines.join('\n') || s.file(), `${what}: the third alone`);
+      await s.settled();
+    }
+  },
+
+  /** An agent changes, or takes out, one of the three before Save: said, and
+   * the others are written. A Save that comes before the app knows is
+   * refused whole. */
+  async cardsagent(s) {
+    const source = cardsPage(['', '', '']).replace('<h1>Shop', '<h1>Agent');
+    await s.show(source);
+    await s.edit();
+    await pickCard(s, 0);
+    await allCards(s);
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    const theirs = source.replace('Fresh leaf 2.', 'Black leaf 2.');
+    s.write('index.html', theirs);
+    await s.frame.locator('.card', { hasText: 'Black leaf 2.' }).waitFor();
+    await s.settled();
+    await cardsHave(s, 'padding-left', ['20px', '12px', '20px']);
+    await s.id('tool-status').filter({ hasText: '1' }).waitFor();
+    assert.equal(await s.changes(), 1);
+    await until(async () => (await s.size('padding')) === 'Mixed' || s.size('padding'), 'they differ now');
+    await s.id('manual-save').click();
+    const pad = (page, ...at) => { let i = 0; return page.replace(/<div class="card">/g, (m) => (at.includes(i++) ? '<div class="card" style="padding: 20px">' : m)); };
+    await until(async () => s.file() === pad(theirs, 0, 2) || s.file(), 'the two that are still the same');
+    await s.settled();
+    // The second goes while all are chosen.
+    s.write('index.html', source);
+    await s.frame.locator('.card', { hasText: 'Fresh leaf 2.' }).waitFor();
+    await s.settled();
+    await s.page.locator('[data-testid="manual-cards"][data-count="3"]').waitFor();
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    const gone = source.replace(/<div class="card"><h3>Tea 2.*\n/, '');
+    s.write('index.html', gone);
+    await until(async () => (await s.frame.locator('.card').count()) === 2, 'two cards');
+    await s.settled();
+    await s.page.locator('[data-testid="manual-cards"][data-count="2"]').waitFor();
+    await cardsHave(s, 'padding-left', ['20px', '20px']);
+    await s.id('manual-save').click();
+    await until(async () => s.file() === pad(gone, 0, 1) || s.file(), 'the two that are left');
+    await s.settled();
+    // The app does not know yet: nothing is written, and it says so.
+    s.write('index.html', source);
+    await s.frame.locator('.card', { hasText: 'Fresh leaf 2.' }).waitFor();
+    await s.settled();
+    await s.page.locator('[data-testid="manual-cards"][data-count="3"]').waitFor();
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    let after;
+    await s.page.route(/\/source-edits$/, async (route) => {
+      after = theirs;
+      s.write('index.html', theirs);
+      await route.fallback();
+    }, { times: 1 });
+    await s.id('manual-save').click();
+    await until(async () => !!after, 'the agent was first');
+    await s.id('manual-error').or(s.id('tool-status')).first().waitFor();
+    assert.equal(s.file(), theirs, 'something was written');
+    assert.equal(await s.id('manual-saved').count(), 0, '"Saved" was said');
+  },
+
+  /** The card picked is deleted, and one taken out by a script, while "All" is
+   * chosen: what was tried on the others stays theirs. */
+  async cardsgone(s) {
+    const source = cardsPage(['', '', '']).replace('<h1>Shop', '<h1>Gone');
+    await s.show(source);
+    await s.edit();
+    await pickCard(s, 1);
+    await allCards(s);
+    await s.slide('padding', 20);
+    await cardsHave(s, 'padding-left', ['20px', '20px', '20px']);
+    await s.id('manual-delete').click();
+    await until(async () => (await s.frame.locator('.card').count()) === 2, 'the card gone');
+    await s.settled();
+    await cardsHave(s, 'padding-left', ['20px', '20px']);
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'the two others');
+    await s.id('manual-save').click();
+    const gone = source.replace(/<div class="card"><h3>Tea 2.*\n/, '');
+    await until(async () => s.file() === gone.replaceAll('<div class="card">', '<div class="card" style="padding: 20px">') || s.file(), 'written to the two');
+    await s.settled();
+    await pickCard(s, 0, 2);
+    await allCards(s, 2);
+    // By a script, with no load: said at the next change.
+    await s.frame.locator('body').evaluate(() => document.querySelectorAll('.card')[1].remove());
+    await s.slide('padding', 24);
+    await until(async () => (await s.css('.card', 'padding-left')) === '24px', 'the one left');
+    await s.id('tool-status').waitFor();
+    const now = s.file();
+    await s.id('manual-save').click();
+    await until(async () => s.file() === now.replace('padding: 20px', 'padding: 24px') || s.file(), 'the first alone');
+  },
+
+  /** Colours that differ: "Mixed", no swatch checked, a dot at each; one with
+   * a gradient, one with `!important`. */
+  async cardcolours(s) {
+    const page = cardsPage(['background: #ffffff', 'background: #ffcc00', 'background: linear-gradient(red, blue)']).replace('<h1>Shop', '<h1>Colours');
+    await s.show(page);
+    await s.edit();
+    await s.wide();
+    await pickCard(s, 0);
+    const bg = 'background-color';
+    await s.id(`manual-colors-${bg}`).locator('[role=radio][aria-checked=true]').waitFor();
+    await allCards(s);
+    await s.id(`manual-mixed-${bg}`).getByText('Mixed', { exact: true }).waitFor();
+    assert.equal(await s.checked(bg), '', 'a swatch checked');
+    const dots = () => s.id(`manual-colors-${bg}`).locator('.in-use').count();
+    assert.equal(await dots(), 3, 'white, yellow and the gradient');
+    // Resting on one shows it on all; none keeps its gradient over it.
+    const pick = s.id(`manual-colors-${bg}`).locator('[data-testid="manual-color-background-color"].in-use').first();
+    const box = await pick.boundingBox();
+    await s.page.mouse.move(box.x + 6, box.y + 6);
+    await s.page.mouse.move(box.x + 9, box.y + 9);
+    await cardsHave(s, 'background-image', ['none', 'none', 'none']);
+    assert.equal(await s.changes(), 0, 'a preview counted');
+    await s.page.mouse.move(5, 5);
+    await until(async () => (await s.css('.card >> nth=2', 'background-image')).startsWith('linear') , 'the gradient back');
+    await pick.click();
+    await cardsHave(s, 'background-image', ['none', 'none', 'none']);
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'one change');
+    assert.equal(await dots(), 0, 'dots left');
+    assert.notEqual(await s.checked(bg), '');
+    await s.page.locator('[data-control=Background]').getByTestId('manual-before').click();
+    await cardsHave(s, bg, ['rgb(255, 255, 255)', 'rgb(255, 204, 0)', 'rgba(0, 0, 0, 0)']);
+    assert.ok((await s.css('.card >> nth=2', 'background-image')).startsWith('linear'), 'the gradient lost');
+    assert.equal(await s.changes(), 0);
+    assert.equal(s.file(), page);
+    // One that keeps its own: said, and forced on that one alone.
+    await s.show(cardsPage(['', '', ''], { css: '.card:nth-child(2){padding:12px!important}' }).replace('<h1>Shop', '<h1>Strong'));
+    await pickCard(s, 0);
+    await allCards(s);
+    await s.slide('padding', 13).catch(() => {});
+    await s.id('manual-not-changed').waitFor();
+    await s.id('manual-change-it').click();
+    await s.id('manual-not-changed').waitFor({ state: 'detached' });
+    await until(async () => new Set(await s.frame.locator('.card').evaluateAll((l) => l.map((e) => getComputedStyle(e).paddingLeft))).size === 1, 'all three follow');
+    await s.id('manual-save').click();
+    await until(async () => (s.file().match(/style="padding: [\d.]+px"/g)?.length === 2 && s.file().match(/style="padding: [\d.]+px !important"/g)?.length === 1) || s.file(), 'forced where it is needed');
+  },
+
+  /** The space above and below a section by the handles on the page. */
+  async handles(s) {
+    const source = cardsPage(['', '', '']).replace('<h1>Shop', '<h1>Handles');
+    await s.show(source);
+    await s.edit();
+    await s.frame.locator('#sec').click(EDGE);
+    await s.picked('section');
+    await until(async () => !!(await spaceParts(s)).bottom, 'the handles');
+    await s.ruler('padding-bottom').locator('.ruler-mark').first().waitFor();
+    let parts = await spaceParts(s);
+    assert.deepEqual([parts.top.label, parts.bottom.label], ['above 28', 'below 60']);
+    assert.deepEqual([parts.top.band.height, parts.bottom.band.height], [28, 60]);
+    assert.deepEqual([parts.top.changing, parts.bottom.changing], ['false', 'false']);
+    const drag = async (side, by, { up = true, shift = false } = {}) => {
+      const b = await s.frame.locator(`[data-od-space=${side}]`).boundingBox();
+      const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+      await s.page.mouse.move(x, y);
+      if (shift) await s.page.keyboard.down('Shift');
+      await s.page.mouse.down();
+      for (let i = 1; i <= 6; i++) await s.page.mouse.move(x, y + (by * i) / 6);
+      if (up) await s.page.mouse.up();
+      if (shift) await s.page.keyboard.up('Shift');
+    };
+    // While it is dragged it is a preview; Esc takes it back.
+    await drag('bottom', 12, { up: false, shift: true });
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px' || s.css('#sec', 'padding-bottom'), 'the space below shown');
+    parts = await spaceParts(s);
+    assert.deepEqual([parts.top.changing, parts.bottom.changing], ['false', 'true'], 'the band that changes');
+    assert.equal(await s.size('padding-bottom'), '72 px', 'the strip says it too');
+    assert.equal(await s.changes(), 0, 'a preview counted');
+    await s.page.keyboard.press('Escape');
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '60px', 'Esc');
+    await s.page.mouse.move(300, 200);
+    await s.page.mouse.up();
+    await s.picked('section');
+    assert.equal(await s.changes(), 0, 'let go after Esc');
+    await drag('bottom', 12, { shift: true });
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px' || s.css('#sec', 'padding-bottom'), 'the space below');
+    assert.equal(await s.css('#sec', 'padding-top'), '28px', 'the space above moved');
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'one change');
+    parts = await spaceParts(s);
+    assert.deepEqual([parts.top.label, parts.bottom.label], ['above 28', 'below 72']);
+    assert.equal(parts.bottom.changing, 'true', 'the one changed last is darker');
+    // A press alone changes nothing, and picks nothing.
+    await drag('top', 0);
+    await s.picked('section');
+    assert.equal(await s.changes(), 1);
+    await s.id('manual-save').click();
+    await s.has('<section id="sec" style="padding-bottom: 72px">');
+    await s.settled();
+    // Not in the source, nor in a picture of the page; gone with the mode.
+    assert.ok(!/data-od|above|below/.test(s.file()), s.file());
+    await until(async () => !!(await spaceParts(s)).top, 'the handles after a load');
+    // It stops at the marks of the ruler: near to one, on it.
+    const marks = await s.marks('padding-top');
+    const mark = marks.find((m) => m > 40);
+    await drag('top', mark - 28 + 2);
+    await until(async () => (await s.css('#sec', 'padding-top')) === `${mark}px` || s.css('#sec', 'padding-top'), 'the mark near to it');
+    assert.equal(await s.css('#sec', 'padding-bottom'), '72px');
+    await s.pick('h1', 'h1');
+    await until(async () => { const p = await spaceParts(s); return !p.top && !p.bottom; }, 'gone with the section');
+    await s.frame.locator('#sec').click(EDGE);
+    await s.picked('section');
+    await until(async () => !!(await spaceParts(s)).top, 'back with it');
+    await s.id('tool-close').click();
+    await until(async () => { const p = await spaceParts(s); return !p.top && !p.bottom; }, 'gone with Edit');
+    assert.equal(await dashed(s), 0);
+  },
+});
+
+/** The header with the cards in the languages with the longest words, both
+ * windows, and the pictures of the report. */
+async function cardlooks(browser, name) {
+  const page = cardsPage(['background: #ffffff; padding: 8px', 'background: #ffcc00; padding: 16px', 'padding: 24px']);
+  const shots = [['en', 'light'], ['en', 'dark'], ['vi', 'light'], ['vi', 'dark']];
+  const plain = ['de', 'fr', 'ru', 'hu'].map((l) => [l, 'light']);
+  for (const [locale, colorScheme] of [...plain, ...shots]) {
+    await config({ locale });
+    for (const [width, height, want] of [[1360, 860, 134], [900, 600, 199]]) {
+      const s = await studio(browser, { width, height, colorScheme });
+      const at = `${name} ${locale} ${colorScheme} ${width}x${height}`;
+      s.write('index.html', page);
+      await s.frame.locator('.card').first().waitFor();
+      await s.settled();
+      if (!(await s.id('files-panel').isVisible())) await s.id('show-files').click();
+      await s.edit();
+      const whole = async (what) => {
+        assert.deepEqual(await squeezed(s.page), [], `${at}, ${what}: not whole`);
+        assert.deepEqual(await cut(s.page), [], `${at}, ${what}: text cut`);
+        const high = (await s.id('tool-panel').boundingBox()).height;
+        // Beside the open files the strip may be the narrow one.
+        assert.ok(want === 199 ? Math.abs(high - 199) < 1.5 : [134, 199].some((h) => Math.abs(h - high) < 1.5), `${at}, ${what}: ${high} px high`);
+        const head = await s.page.locator('.strip-head').evaluate((h) => [h.scrollWidth - h.clientWidth, h.scrollHeight - h.clientHeight]);
+        assert.ok(head.every((o) => o <= 0), `${at}, ${what}: the header overflows ${head}`);
+        const [cards, undo] = await Promise.all(['manual-cards', 'manual-undo'].map((i) => s.id(i).boundingBox()));
+        assert.ok(cards.x + cards.width <= undo.x + 1, `${at}, ${what}: the cards under Undo`);
+      };
+      const shot = (what) => s.page.screenshot({ path: `${OUT}edit-cards-${what}-${name}-${locale}-${colorScheme}-${width}.png` });
+      await pickCard(s, 1);
+      await whole('this card');
+      await allCards(s);
+      await s.id('manual-mixed-background-color').waitFor({ state: 'attached' });
+      await whole('mixed');
+      await shot('mixed');
+      await s.slide('padding', 20);
+      await until(async () => (await s.changes()) === 1, 'a change');
+      await whole('changed');
+      await shot('changed');
+      await s.frame.locator('#sec').click(EDGE);
+      await s.picked('section');
+      await until(async () => !!(await spaceParts(s)).bottom, 'the handles');
+      await s.slide('padding-bottom', 72);
+      await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px', 'the space below');
+      await shot('handles');
+      assert.deepEqual(s.errors, [], `${at}: page errors`);
+      await s.context.close();
+    }
+  }
+  await config({ locale: 'en' });
+}
+
 /** The cases that open their own studio, one engine after the other. */
-const ALONE = { small, strip, counted, made, looks };
+const ALONE = { small, strip, counted, made, looks, cardlooks };
 /** `OD_EDIT_ONLY`: the cases to run, by name; none asked for, all of them. */
 const only = ONLY?.split(',').map((n) => n.trim()).filter(Boolean) ?? [];
 const wanted = (label) => !only.length || only.includes(label);
@@ -5797,7 +6247,7 @@ try {
           log(`${name} ${label} ok ${Date.now() - start} ms${s.at.late ? `, told of a change ${s.at.late} times after a wait for it` : ''}`);
         } catch (e) {
           failed.push(`${name} ${label}: ${e.stack}`);
-          log(`${name} ${label} FAILED`, e.message, `at ${Date.now()}`, JSON.stringify(s?.at));
+          log(`${name} ${label} FAILED`, e.message, `at ${Date.now()}`, JSON.stringify(s?.at), s?.errors.length ? `page errors: ${s.errors.join(' | ').slice(0, 2000)}` : '');
           await s?.page.screenshot({ path: `${OUT}edit-failed-${name}-${label}.png` }).catch(() => {});
         } finally {
           await s?.context.close();

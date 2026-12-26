@@ -25,7 +25,11 @@ use wasm_bindgen::JsCast;
 const REST: Duration = Duration::from_millis(80);
 
 /// Styles to show: each property and its value.
-pub(super) type Styles = Vec<(&'static str, String)>;
+type Styles = Vec<(&'static str, String)>;
+
+/// What shows at once: the styles of the element picked, first, and those of
+/// the cards that change with it.
+pub(super) type Shown = Vec<(ElementName, Styles)>;
 
 /// The preview's state, kept in `Manual`.
 #[derive(Clone, Copy)]
@@ -91,51 +95,64 @@ impl Preview {
 }
 
 impl StudioCtx {
-    /// Shows `styles` on `el` once the pointer, or the focus, has rested. Its
+    /// Shows `shown` once the pointer, or the focus, has rested. Its
     /// number, as [`Preview::is`] asks for it.
-    pub(super) fn preview_soon(self, el: &ElementName, styles: Styles) -> u32 {
+    fn preview_soon(self, shown: Shown) -> u32 {
         let p = self.tools.manual.preview;
         p.end();
         p.asked.update_value(|n| *n = n.wrapping_add(1));
-        let el = el.clone();
         let show = move || {
             if p.next.try_update_value(Option::take).is_some() {
-                self.preview_now(&el, &styles);
+                self.preview_now(&shown);
             }
         };
         p.next.set_value(set_timeout_with_handle(show, REST).ok());
         p.asked.get_value()
     }
 
-    /// Shows `styles` on `el`, the element picked, in place of any other
-    /// preview.
-    pub(super) fn preview_now(self, el: &ElementName, styles: &[(&'static str, String)]) {
+    /// Shows `wanted` in place of any other preview.
+    pub(super) fn preview_now(self, wanted: &Shown) {
         let m = self.tools.manual;
+        let Some(((el, styles), others)) = wanted.split_first() else {
+            return;
+        };
         let shown = self.tools.inspected.get_untracked();
         // As the page names it now: a script may have drawn it again.
         let shown = shown.filter(|i| i.el == *el && !i.missing);
         let picked = m.selected.with_untracked(|s| s.as_ref() == Some(el));
         let editing = self.tools.tool.get_untracked() == Some(Tool::Edit)
             && untrack(|| !self.tools.typing_now());
-        let known = styles.iter().all(|(prop, value)| css_takes(prop, value));
-        if let Some(shown) = shown.filter(|_| picked && editing && known && !styles.is_empty()) {
-            bridge::post_main(&pb::preview_set(&shown.el, styles));
+        let mut all = wanted.iter().flat_map(|(_, styles)| styles).peekable();
+        let some = all.peek().is_some();
+        let known = all.all(|(prop, value)| css_takes(prop, value));
+        if let Some(shown) = shown.filter(|_| picked && editing && known && some) {
+            let also: Vec<_> = others
+                .iter()
+                .filter_map(|(el, styles)| Some((shown.seen(el)?.el.clone(), styles.clone())))
+                .collect();
+            bridge::post_main(&pb::preview_set(&shown.el, styles, &also));
             m.preview.on.set_value(true);
         }
     }
 }
 
-/// What the page has for `props` of `el` with nothing tried, as styles to
-/// show; none when nothing is tried.
-pub(super) fn styles_before(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) -> Styles {
-    let changed = props
-        .iter()
-        .filter(|p| untrack(|| tried(ctx, el, p)).is_some());
-    ctx.tools.inspected.with_untracked(|i| {
-        let was = i.as_ref().filter(|i| i.el == *el).map(|i| &i.before);
-        let one = |p: &&'static str| Some((*p, was?.get(*p)?.clone()));
-        changed.filter_map(one).collect()
-    })
+/// What the page has for `props` of `el`, the element picked, and of the cards
+/// that change with it, with nothing tried, as styles to show; none where
+/// nothing is tried.
+pub(super) fn styles_before(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) -> Shown {
+    let of = |el: ElementName| {
+        let changed = props
+            .iter()
+            .filter(|p| untrack(|| tried(ctx, &el, p)).is_some());
+        let styles = ctx.tools.inspected.with_untracked(|i| {
+            let was = i.as_ref().and_then(|i| i.seen(&el)).map(|s| s.before);
+            let one = |p: &&'static str| Some((*p, was?.get(*p)?.clone()));
+            changed.filter_map(one).collect()
+        });
+        (el, styles)
+    };
+    let all = untrack(|| ctx.targets(el));
+    all.into_iter().map(of).collect()
 }
 
 /// What a choice tells its [`look`].
@@ -159,7 +176,7 @@ pub(super) fn look(
     ctx: StudioCtx,
     el: &ElementName,
     on: impl Fn() -> bool + 'static,
-    styles: impl Fn(&ElementName) -> Styles + 'static,
+    styles: impl Fn(&ElementName) -> Shown + 'static,
 ) -> Callback<Look> {
     let el = StoredValue::new(el.clone());
     let p = ctx.tools.manual.preview;
@@ -175,7 +192,7 @@ pub(super) fn look(
         if untrack(&on) {
             p.end();
         } else {
-            let asked = el.with_value(|el| ctx.preview_soon(el, styles(el)));
+            let asked = el.with_value(|el| ctx.preview_soon(styles(el)));
             shows.store(asked, Relaxed);
         }
     });
@@ -198,16 +215,21 @@ pub(super) fn look(
     })
 }
 
-/// The styles of `value` for `props`, as a press would try them.
+/// The styles of `value` for `props` of `el`, the element picked, and of the
+/// cards that change with it, as a press would try them.
 pub(super) fn value_styles(
     ctx: StudioCtx,
     el: &ElementName,
     props: &[&'static str],
     value: &str,
-) -> Styles {
-    let styles = styles_for(ctx, el, props, value);
+) -> Shown {
     let plain = |(prop, value): (&'static str, &str)| (prop, strip::plain_value(value).to_owned());
-    styles.into_iter().map(plain).collect()
+    let of = |el: ElementName| {
+        let styles = styles_for(ctx, &el, props, value);
+        (el, styles.into_iter().map(plain).collect())
+    };
+    let all = untrack(|| ctx.targets(el));
+    all.into_iter().map(of).collect()
 }
 
 /// While the calling strip is mounted: Esc ends the preview, one step before

@@ -130,6 +130,104 @@ pub struct Inspected {
     /// another: no `:hover` in it.
     #[serde(default)]
     pub calm: bool,
+    /// The equal cards that stand next to each other (#696), this one among
+    /// them, in page order. Empty for one alone.
+    #[serde(default)]
+    pub cards: Vec<Card>,
+}
+
+/// What the page shows of one of several equal cards: as in [`Inspected`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Card {
+    #[serde(flatten)]
+    pub el: ElementName,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub styles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub exact: BTreeMap<String, String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub before: BTreeMap<String, String>,
+    #[serde(default)]
+    pub kept: Vec<String>,
+}
+
+/// What the page shows of an element: the one picked, or a card beside it.
+#[derive(Debug, Clone, Copy)]
+pub struct Seen<'a> {
+    pub el: &'a ElementName,
+    pub tag: &'a str,
+    pub text: &'a str,
+    pub styles: &'a BTreeMap<String, String>,
+    pub exact: &'a BTreeMap<String, String>,
+    pub image: Option<&'a String>,
+    pub overrides: &'a BTreeMap<String, String>,
+    pub before: &'a BTreeMap<String, String>,
+    pub kept: &'a [String],
+}
+
+impl Inspected {
+    /// What the page shows of `el`, if that is the element inspected or one of
+    /// its cards.
+    #[must_use]
+    pub fn seen(&self, el: &ElementName) -> Option<Seen<'_>> {
+        if self.missing {
+            return None;
+        }
+        if self.el == *el {
+            return Some(Seen {
+                el: &self.el,
+                tag: &self.tag,
+                text: &self.text,
+                styles: &self.styles,
+                exact: &self.exact,
+                image: self.image.as_ref(),
+                overrides: &self.overrides,
+                before: &self.before,
+                kept: &self.kept,
+            });
+        }
+        let card = self.cards.iter().find(|c| c.el == *el)?;
+        Some(Seen {
+            el: &card.el,
+            tag: &card.tag,
+            text: &card.text,
+            styles: &card.styles,
+            exact: &card.exact,
+            image: card.image.as_ref(),
+            overrides: &card.overrides,
+            before: &card.before,
+            kept: &card.kept,
+        })
+    }
+}
+
+/// The handle of the space above or below a section is dragged
+/// (`od:space-drag`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SpaceDrag {
+    /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub el: ElementName,
+    /// `top` or `bottom`.
+    pub side: String,
+    /// `move`, `end` or `cancel`.
+    pub state: String,
+    /// Where the pointer is, as a size in pixels.
+    #[serde(default)]
+    pub value: f64,
+    /// With Shift: by one pixel each.
+    #[serde(default)]
+    pub fine: bool,
 }
 
 /// Where an element is in the window of the frame (`od:place`), in its pixels.
@@ -302,6 +400,10 @@ pub struct Override {
     /// The page did not say yet whether it keeps its own value.
     #[serde(skip)]
     pub asked: bool,
+    /// The number of the change that set it on several cards at once; 0 for
+    /// one element alone.
+    #[serde(skip)]
+    pub together: u32,
 }
 
 /// An unsaved override `od:inspect-replay` could not put back: its element
@@ -515,6 +617,8 @@ pub enum BridgeMsg {
     PageSizes(PageSizes),
     #[serde(rename = "od:place")]
     Place(Place),
+    #[serde(rename = "od:space-drag")]
+    SpaceDrag(SpaceDrag),
     #[serde(rename = "od:inspect-overrides")]
     InspectOverrides {
         #[serde(default)]
@@ -763,15 +867,73 @@ pub fn inspect_set(el: &ElementName, prop: &str, value: &str) -> Value {
     )
 }
 
+/// Host → bridge: [`inspect_set`] of several styles in one step, also on other
+/// elements than `el`, the one inspected and answered for.
+#[must_use]
+pub fn inspect_set_many(el: &ElementName, items: &[(ElementName, &str, String)]) -> Value {
+    let items = items
+        .iter()
+        .map(|(el, prop, value)| about(el, json!({ "prop": prop, "value": value })));
+    let items: Vec<Value> = items.collect();
+    about(el, json!({ "type": "od:inspect-set", "items": items }))
+}
+
+/// Host → bridge: [`inspect_reset`] of several, as in [`inspect_set_many`].
+#[must_use]
+pub fn inspect_reset_many(el: &ElementName, items: &[(ElementName, &str)]) -> Value {
+    let items = items
+        .iter()
+        .map(|(el, prop)| about(el, json!({ "prop": prop })));
+    let items: Vec<Value> = items.collect();
+    about(el, json!({ "type": "od:inspect-reset", "items": items }))
+}
+
 /// Host → bridge: show `styles` on `el` until [`preview_clear`], or until the
 /// host asks for anything else of the page. No change, and not answered.
+/// `also`: other elements in the same moment, each with styles of its own.
 #[must_use]
-pub fn preview_set(el: &ElementName, styles: &[(&str, String)]) -> Value {
-    let styles: Vec<Value> = styles
+pub fn preview_set(
+    el: &ElementName,
+    styles: &[(&str, String)],
+    also: &[(ElementName, Vec<(&'static str, String)>)],
+) -> Value {
+    let list = |styles: &[(&str, String)]| -> Vec<Value> {
+        styles
+            .iter()
+            .map(|(prop, value)| json!({ "prop": prop, "value": value }))
+            .collect()
+    };
+    let also: Vec<Value> = also
         .iter()
-        .map(|(prop, value)| json!({ "prop": prop, "value": value }))
+        .map(|(el, styles)| about(el, json!({ "styles": list(styles) })))
         .collect();
-    about(el, json!({ "type": "od:preview-set", "styles": styles }))
+    about(
+        el,
+        json!({ "type": "od:preview-set", "styles": list(styles), "also": also }),
+    )
+}
+
+/// Host → bridge: `others` change together with the element picked; none for
+/// that one alone.
+#[must_use]
+pub fn mark_cards(others: &[ElementName]) -> Value {
+    json!({ "type": "od:mark-cards", "items": others })
+}
+
+/// Host → bridge: draw the space above and below `el`, each with its word and
+/// a handle to drag (`od:space-drag`). `scale`: the size the frame is shown at.
+#[must_use]
+pub fn spaces(el: &ElementName, above: &str, below: &str, scale: f64) -> Value {
+    about(
+        el,
+        json!({ "type": "od:spaces", "above": above, "below": below, "scale": scale }),
+    )
+}
+
+/// Host → bridge: [`spaces`] of no element.
+#[must_use]
+pub fn no_spaces() -> Value {
+    json!({ "type": "od:spaces" })
 }
 
 /// Host → bridge: the page as it was before [`preview_set`].
@@ -889,6 +1051,53 @@ pub struct DeckState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three equal cards, the second one picked (#696).
+    #[test]
+    fn a_card_beside_the_picked_one_is_seen() {
+        let msg = r##"{"type":"od:inspect-result","key":"k","selector":"b","element":"b","tag":"div",
+            "styles":{"padding":"8px"},"cards":[
+            {"selector":"a","element":"a","tag":"div","text":"Tea","styles":{"padding":"4px"},"exact":{"color":"#111111"},
+             "image":null,"overrides":{"padding":"4px"},"before":{"padding":"2px"},"kept":["padding"]},
+            {"selector":"b","element":"b","tag":"div"}]}"##;
+        let Some(BridgeMsg::InspectResult(mut i)) = BridgeMsg::decode(msg) else {
+            panic!("not decoded");
+        };
+        let [a, b, c] = ["a", "b", "c"].map(ElementName::of_source);
+        let seen = i.seen(&a).unwrap();
+        assert_eq!((seen.text, seen.before["padding"].as_str()), ("Tea", "2px"));
+        assert_eq!(seen.kept, ["padding"]);
+        // The picked one by its own answer.
+        assert_eq!(i.seen(&b).unwrap().styles["padding"], "8px");
+        assert!(i.seen(&c).is_none());
+        i.missing = true;
+        assert!(i.seen(&a).is_none());
+    }
+
+    #[test]
+    fn several_styles_go_in_one_message_about_the_picked_element() {
+        let [a, b] = ["a", "b"].map(ElementName::of_source);
+        let set = inspect_set_many(
+            &a,
+            &[
+                (a.clone(), "padding", "4px".into()),
+                (b.clone(), "padding", "4px".into()),
+            ],
+        );
+        assert_eq!(
+            (&set["type"], &set["selector"]),
+            (&json!("od:inspect-set"), &json!("a"))
+        );
+        assert_eq!(set["items"][1]["selector"], "b");
+        assert_eq!(set["items"][1]["value"], "4px");
+        let back = inspect_reset_many(&a, &[(b.clone(), "padding")]);
+        assert_eq!(
+            (&back["selector"], &back["items"][0]["selector"]),
+            (&json!("a"), &json!("b"))
+        );
+        let show = preview_set(&a, &[], &[(b, vec![("color", "red".into())])]);
+        assert_eq!(show["also"][0]["styles"][0]["value"], "red");
+    }
 
     #[test]
     fn decodes_bridge_messages() {

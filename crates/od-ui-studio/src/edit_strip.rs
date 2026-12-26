@@ -9,8 +9,10 @@
 //! top: the buttons below it stay where they are under a press.
 
 use super::bridge;
+use super::edit_cards::{cards_switch, show_cards};
 use super::edit_colors::{self, color_field, has_image};
 use super::edit_font::font_field;
+use super::edit_handles::follow_section;
 use super::edit_preview::{Look, guard_preview, look, value_styles};
 use super::edit_ruler::{reading, ruler, size_words};
 use super::focus::{focus_while_open, roving};
@@ -114,6 +116,14 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
     edit_colors::read_design(ctx);
     guard_preview(ctx);
     let what = Memo::new(move |before| what_now(ctx, before));
+    show_cards(ctx);
+    follow_section(
+        ctx,
+        Memo::new(move |_| match what.get() {
+            What::Element(p) => p.controls.contains(&Control::SpaceAbove).then_some(p.el),
+            _ => None,
+        }),
+    );
     let typing = Memo::new(move |_| tools.typing_now());
     // The controls come in a turn of their own, before the next paint. After a
     // presentation the element is read already: drawn with the strip in one
@@ -214,13 +224,12 @@ fn can_save(ctx: StudioCtx) -> bool {
     !m.busy.get() && !working(ctx) && ctx.edit_changes() > m.doubted()
 }
 
-#[component]
-fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
+/// The kind of the element picked, what is said of it, and which cards change
+/// with it. Drawn in a frame of its own: the head is a large view, and in one
+/// call with this it overflows the stack of the wasm.
+#[inline(never)]
+fn strip_name(ctx: StudioCtx, what: Memo<What>) -> AnyView {
     let tools = ctx.tools;
-    let m = tools.manual;
-    let changes = Memo::new(move |_| ctx.edit_changes());
-    let can_undo = move || m.history.with(|h| h.to_undo().is_some()) || tools.text_pending();
-    let can_redo = move || m.history.with(|h| h.to_redo().is_some());
     let name = move || match what.get() {
         What::Element(p) => {
             let notice = p.text_by_script.then(|| {
@@ -248,6 +257,26 @@ fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
         }
         _ => view! { <span class="strip-kind">{t(T::Edit)}</span> }.into_any(),
     };
+    let card = Memo::new(move |_| match what.get() {
+        What::Element(p) if p.kind == ElementKind::Card => Some(p.el),
+        _ => None,
+    });
+    view! {
+        <div class="strip-name">
+            {name}
+            {move || card.get().map(|el| cards_switch(ctx, el).into_any())}
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
+    let tools = ctx.tools;
+    let m = tools.manual;
+    let changes = Memo::new(move |_| ctx.edit_changes());
+    let can_undo = move || m.history.with(|h| h.to_undo().is_some()) || tools.text_pending();
+    let can_redo = move || m.history.with(|h| h.to_redo().is_some());
     let saved = move || {
         let text = tools.saved_status.get()?;
         let here = tools.status_for.with(|p| *p == ctx.active())
@@ -264,7 +293,7 @@ fn StripHead(ctx: StudioCtx, what: Memo<What>) -> impl IntoView {
     let none = move || changes.get() == 0;
     view! {
         <div class="strip-head">
-            <div class="strip-name">{name}</div>
+            {strip_name(ctx, what)}
             <button class="icon-btn" aria-label=t(T::ManualUndo) data-tip=t(T::ManualUndo) data-testid="manual-undo"
                 disabled=move || m.busy.get() || !can_undo() on:click=move |_| ctx.manual_history(true)>
                 {icon(Glyph::Restore)}
@@ -383,20 +412,43 @@ pub(super) fn tried(ctx: StudioCtx, el: &ElementName, prop: &str) -> Option<Over
 }
 
 /// The value of `prop` that `el` has: the one tried, else the page's.
-pub(super) fn value_of(ctx: StudioCtx, el: &ElementName, prop: &str) -> String {
+fn own_value(ctx: StudioCtx, el: &ElementName, prop: &str) -> String {
     if let Some(o) = tried(ctx, el, prop) {
         return strip::plain_value(&o.value).to_owned();
     }
     ctx.tools.inspected.with(|i| {
         i.as_ref()
-            .filter(|i| i.el == *el)
-            .and_then(|i| i.styles.get(prop))
+            .and_then(|i| i.seen(el))
+            .and_then(|s| s.styles.get(prop))
             .map(|v| strip::rounded(v))
             .unwrap_or_default()
     })
 }
 
-/// Tries `value` for each of `props`. One that was made to win over the page's
+/// The value of `prop` that `el`, the element picked, has, and the cards that
+/// change with it: empty where they have several.
+pub(super) fn value_of(ctx: StudioCtx, el: &ElementName, prop: &str) -> String {
+    let mut all = values_of(ctx, el, prop);
+    if all.len() > 1 {
+        return String::new();
+    }
+    all.pop().unwrap_or_default()
+}
+
+/// Each value of [`value_of`] once.
+fn values_of(ctx: StudioCtx, el: &ElementName, prop: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for el in ctx.targets(el) {
+        let value = own_value(ctx, &el, prop);
+        if !all.contains(&value) {
+            all.push(value);
+        }
+    }
+    all
+}
+
+/// Tries `value` for each of `props` of `el`, the element picked, and of the
+/// cards that change with it. One that was made to win over the page's
 /// own (`!important`) goes on so. `false`: it is no value. A background's
 /// colour takes the place of its gradient or picture, which would hide it.
 pub(super) fn try_value(
@@ -405,16 +457,20 @@ pub(super) fn try_value(
     props: &[&'static str],
     value: &str,
 ) -> bool {
-    let one = |(prop, value): (&'static str, &str)| {
-        let strong = untrack(|| tried(ctx, el, prop))
-            .is_some_and(|o| !o.unfollowed && strip::plain_value(&o.value) != o.value);
-        if strong {
-            ctx.set_override(el, prop, &format!("{value} !important"))
-        } else {
-            ctx.set_override(el, prop, value)
+    let mut all = Vec::new();
+    for el in untrack(|| ctx.targets(el)) {
+        for (prop, value) in styles_for(ctx, &el, props, value) {
+            let strong = untrack(|| tried(ctx, &el, prop))
+                .is_some_and(|o| !o.unfollowed && strip::plain_value(&o.value) != o.value);
+            let value = if strong {
+                format!("{value} !important")
+            } else {
+                value.to_owned()
+            };
+            all.push((el.clone(), prop, value));
         }
-    };
-    let known = styles_for(ctx, el, props, value).into_iter().all(one);
+    }
+    let known = ctx.set_overrides(&all);
     // After it: the page goes from the preview to the value in one step.
     ctx.tools.manual.preview.end();
     known
@@ -436,16 +492,20 @@ pub(super) fn styles_for<'a>(
     all
 }
 
-/// Puts `props` of `el` back to what the page has; the parts of a background
-/// go together.
+/// Puts `props` of `el`, the element picked, back to what the page has, and of
+/// each card that changes with it; the parts of a background go together.
 pub(super) fn put_back(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) {
     let [color, image] = strip::BACKGROUND;
     let more = props.contains(&color) && !props.contains(&image);
-    for prop in props.iter().copied().chain(more.then_some(image)) {
-        if untrack(|| tried(ctx, el, prop)).is_some() {
-            ctx.reset_override(el, prop);
+    let mut gone = Vec::new();
+    for el in untrack(|| ctx.targets(el)) {
+        for prop in props.iter().copied().chain(more.then_some(image)) {
+            if untrack(|| tried(ctx, &el, prop)).is_some() {
+                gone.push((el.clone(), prop.to_owned()));
+            }
         }
     }
+    ctx.reset_overrides(&gone);
     ctx.tools.manual.preview.end();
 }
 
@@ -507,7 +567,18 @@ enum Before {
     Words,
 }
 
+/// [`before_of_one`] of the element picked and of the cards that change with
+/// it: in words where they had several.
 fn before_of(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) -> Option<Before> {
+    let of = |el: ElementName| before_of_one(ctx, &el, props);
+    let all: Vec<Before> = ctx.targets(el).into_iter().filter_map(of).collect();
+    if all.windows(2).any(|w| w[0] != w[1]) {
+        return Some(Before::Words);
+    }
+    all.into_iter().next()
+}
+
+fn before_of_one(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) -> Option<Before> {
     let changed = props
         .iter()
         .any(|p| tried(ctx, el, p).is_some_and(|o| !o.unfollowed));
@@ -515,7 +586,7 @@ fn before_of(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) -> Option
         return None;
     }
     ctx.tools.inspected.with(|i| {
-        let was = &i.as_ref().filter(|i| i.el == *el)?.before;
+        let was = i.as_ref()?.seen(el)?.before;
         let [color, image] = strip::BACKGROUND;
         if let Some(image) = was.get(image).filter(|v| *v != "none") {
             return Some(Before::Image(image.clone()));
@@ -597,9 +668,11 @@ fn note(
     let unfollowed = {
         let el = el.clone();
         Memo::new(move |_| {
-            props
-                .iter()
-                .any(|p| tried(ctx, &el, p).is_some_and(|o| o.unfollowed))
+            let kept = |el: &ElementName| {
+                let one = |p: &&str| tried(ctx, el, p).is_some_and(|o| o.unfollowed);
+                props.iter().any(one)
+            };
+            ctx.targets(&el).iter().any(kept)
         })
     };
     let mobile = {
@@ -624,12 +697,16 @@ fn note(
         } else {
             props
         };
-        for prop in props.iter().rev() {
-            if let Some(o) = untrack(|| tried(ctx, &el, prop)).filter(|o| o.unfollowed) {
-                ctx.set_override(&el, prop, &format!("{} !important", o.value));
-                first = prop;
+        let mut all = Vec::new();
+        for el in untrack(|| ctx.targets(&el)) {
+            for prop in props.iter().rev() {
+                if let Some(o) = untrack(|| tried(ctx, &el, prop)).filter(|o| o.unfollowed) {
+                    all.push((el.clone(), *prop, format!("{} !important", o.value)));
+                    first = prop;
+                }
             }
         }
+        ctx.set_overrides(&all);
         ctx.tools.manual.error.set(None);
         focus_field_of(&ev, first);
     };
@@ -697,7 +774,7 @@ pub(super) fn StyleField(
         };
         // Four values step from the first.
         let from = Some(input.value()).filter(|v| !v.trim().is_empty());
-        let from = from.unwrap_or_else(|| untrack(|| value_of(ctx, &el.get_value(), prop)));
+        let from = from.unwrap_or_else(|| untrack(|| own_value(ctx, &el.get_value(), prop)));
         if let Some(next) = strip::stepped(&from, by) {
             m.typed.set(None);
             // Weight, opacity: a number with no unit.
@@ -772,7 +849,7 @@ pub(super) fn color_input(
                 let i = i.as_ref().filter(|i| i.el == el)?;
                 i.colors.get(prop).cloned()
             });
-            super::preview_tools::swatch_of(&page.unwrap_or_else(|| value_of(ctx, &el, prop)))
+            super::preview_tools::swatch_of(&page.unwrap_or_else(|| own_value(ctx, &el, prop)))
         })
     };
     let el = el.clone();
@@ -895,16 +972,31 @@ fn control(ctx: StudioCtx, el: &ElementName, c: Control, all: &[Control]) -> Any
 
 fn align_field(ctx: StudioCtx, el: &ElementName, refused: RwSignal<bool>) -> impl IntoView + use<> {
     let m = ctx.tools.manual;
-    let now = {
+    // Each side that the element, and the cards that change with it, have.
+    let used = {
         let el = el.clone();
         Memo::new(move |_| {
             let rtl = ctx.tools.inspected.with(|i| {
                 i.as_ref()
                     .is_some_and(|i| i.styles.get("direction").is_some_and(|d| d == "rtl"))
             });
-            strip::side(&value_of(ctx, &el, "text-align"), rtl).to_owned()
+            let mut sides: Vec<String> = values_of(ctx, &el, "text-align")
+                .iter()
+                .map(|v| strip::side(v, rtl).to_owned())
+                .collect();
+            sides.dedup();
+            sides
         })
     };
+    let now = Memo::new(move |_| {
+        used.with(|u| {
+            if u.len() == 1 {
+                u[0].clone()
+            } else {
+                String::new()
+            }
+        })
+    });
     let sides = [
         ("left", T::EditLeft, Glyph::AlignLeft),
         ("center", T::EditCentre, Glyph::AlignCenter),
@@ -919,11 +1011,12 @@ fn align_field(ctx: StudioCtx, el: &ElementName, refused: RwSignal<bool>) -> imp
             {sides.into_iter().map(|(side, name, glyph)| {
                 let on = move || now.with(|n| n == side);
                 let el = el.clone();
+                let dot = move || used.with(|u| u.len() > 1 && u.iter().any(|n| n == side));
                 let look = look(ctx, &el, on, move |el| value_styles(ctx, el, ONE_ALIGN, side));
                 view! {
                     <button class="seg" role="radio" aria-label=t(name) data-tip=t(name) data-testid=format!("manual-align-{side}")
                         aria-checked=move || on().to_string() tabindex=move || roving(on() || (none() && side == "left"))
-                        class:active=on
+                        class:active=on class:in-use=dot
                         on:mouseenter=move |_| look.run(Look::Enter) on:mousemove=move |_| look.run(Look::Move) on:mouseleave=move |_| look.run(Look::Leave)
                         on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur))
                         on:click=move |_| {
@@ -1056,7 +1149,10 @@ fn prop_row(
     };
     let set = {
         let el = el.clone();
-        Memo::new(move |_| tried(ctx, &el, prop).is_some())
+        Memo::new(move |_| {
+            let one = |el: &ElementName| tried(ctx, el, prop).is_some();
+            ctx.targets(&el).iter().any(one)
+        })
     };
     let picker = prop.ends_with("color").then(|| {
         color_input(

@@ -2207,7 +2207,7 @@
   function editSelector(el) {
     if (!MARKED || !rootRec) return selectorFor(el);
     var rec = recOf.get(el);
-    if (rec) return sourceSelector(rec) || selectorFor(el, true) + MADE;
+    if (rec) return ownPath(rec) || selectorFor(el, true) + MADE;
     var again = remadeOf(el);
     var was = again && sourceSelector(again, true);
     return was ? was + REMADE : selectorFor(el, true) + MADE;
@@ -2221,11 +2221,16 @@
   // with the key of each one around it: the host tells by it what is in what.
   function editKey(el) {
     var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
-    var path = rec && sourceSelector(rec);
+    return (rec && ownPath(rec)) || editSelector(el);
+  }
+
+  // The path of `rec` in the source that is of no other element: a
+  // `data-od-id` that two of them have (a card copied) names the first.
+  function ownPath(rec) {
+    var path = sourceSelector(rec);
     var from = rec;
     while (from && from.id === null) from = sourceParent(from);
-    if (path && from && sources()[named(from.id)] !== from.el) path = sourceSelector(rec, true);
-    return path || editSelector(el);
+    return path && from && sources()[named(from.id)] !== from.el ? sourceSelector(rec, true) : path;
   }
 
   // The key of the element that a message of the host is about.
@@ -2306,7 +2311,7 @@
   }
 
   document.addEventListener('mousemove', function (e) {
-    if (!selectMode || editing) return;
+    if (!selectMode || editing || onHandle(e.target)) return;
     var el = pickTarget(e.target);
     if (!el || el === hovered || el === overlay) return;
     hovered = el;
@@ -2387,6 +2392,8 @@
   var markBox = null;
 
   function drawMark() {
+    drawCards();
+    drawSpaces();
     if (!markBox) return;
     if (!marked || !marked.isConnected) {
       markBox.style.display = 'none';
@@ -2432,6 +2439,10 @@
   function mark(selector, scroll, text) {
     marked = selector ? (editMode ? findEdited(selector) : find(selector)) : null;
     if (marked && text != null && !holdsMatch(marked, text)) marked = null;
+    if (!marked) {
+      cardsMarked = [];
+      setSpaces(null);
+    }
     if (!markBox) {
       markBox = document.createElement('div');
       markBox.setAttribute('data-od-bridge-ui', '');
@@ -2453,6 +2464,202 @@
 
   document.addEventListener('scroll', drawMark, { capture: true, passive: true });
   window.addEventListener('resize', drawMark);
+
+  // The other cards that change with the marked one (#696), each in a dashed
+  // outline: [{ el, selector }], and their boxes.
+  var cardsMarked = [];
+  var cardBoxes = [];
+
+  function markCards(items) {
+    cardsMarked = (Array.isArray(items) ? items.slice(0, MAX_CARDS) : []).map(function (it) {
+      return { el: null, selector: String((it && it.selector) || '') };
+    });
+    drawMark();
+  }
+
+  // The bridge's own box `css` on top of the page, which no page style reaches.
+  function ownBox(css) {
+    var box = document.createElement('div');
+    box.setAttribute('data-od-bridge-ui', '');
+    box.style.cssText = css;
+    return box;
+  }
+
+  function drawCards() {
+    while (cardBoxes.length < cardsMarked.length) {
+      cardBoxes.push(document.documentElement.appendChild(ownBox(
+        'position:fixed;pointer-events:none;z-index:2147483645;box-sizing:border-box;' +
+        'border:2px dashed #2a7560;border-radius:2px;display:none')));
+    }
+    cardBoxes.forEach(function (box, i) {
+      var card = cardsMarked[i];
+      if (card && (!card.el || !card.el.isConnected)) card.el = findEdited(card.selector);
+      if (!card || !card.el) {
+        box.style.display = 'none';
+        return;
+      }
+      var r = card.el.getBoundingClientRect();
+      box.style.left = r.left + 'px';
+      box.style.top = r.top + 'px';
+      box.style.width = r.width + 'px';
+      box.style.height = r.height + 'px';
+      box.style.display = 'block';
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Space above and below the picked section (#696): a band for each with its
+  // size, and a handle on it to drag. The band that changes is darker. The
+  // page keeps no value: the host hears where the pointer is, says where the
+  // drag stops, and shows it as a preview. Down is more space for both: the
+  // edge that moves goes along with the pointer.
+  // ---------------------------------------------------------------------
+  var SPACE_COLOR = '42,117,96';
+  var MIN_DRAG = 3;
+  var spaces = null; // { selector, key, el, words: { side: word }, scale }
+  var spaceParts = null; // side -> { band, label, handle }
+  var spaceDrag = null; // { side, pointer, y, from, moved }
+
+  function onHandle(target) {
+    return !!spaceParts && !!target && target.nodeType === 1 && ['top', 'bottom'].some(function (side) {
+      return spaceParts[side].handle.contains(target);
+    });
+  }
+
+  function setSpaces(data) {
+    var on = editMode && data && data.selector;
+    if (spaceDrag && (!on || spaces.key !== keyIn(data))) endSpaceDrag('cancel');
+    spaces = on ? {
+      selector: String(data.selector), key: keyIn(data), el: null,
+      words: { top: String(data.above || ''), bottom: String(data.below || '') },
+      scale: Math.min(1, Math.max(0.2, +data.scale || 1))
+    } : null;
+    drawSpaces();
+  }
+
+  function makeSpaceParts() {
+    spaceParts = {};
+    ['top', 'bottom'].forEach(function (side) {
+      var band = ownBox('position:fixed;pointer-events:none;z-index:2147483644;box-sizing:border-box;display:none');
+      var label = ownBox('position:fixed;pointer-events:none;z-index:2147483646;box-sizing:border-box;display:none;' +
+        'transform:translate(-50%,-50%);padding:0 .5em;border-radius:.3em;background:rgb(' + SPACE_COLOR + ');color:#fff;' +
+        'font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:600;line-height:1.6;white-space:nowrap');
+      // The target is larger than the pill drawn in it.
+      var handle = ownBox('position:fixed;pointer-events:auto;z-index:2147483647;box-sizing:border-box;display:none;' +
+        'transform:translate(-50%,-50%);cursor:ns-resize;touch-action:none;user-select:none;-webkit-user-select:none');
+      handle.setAttribute('data-od-space', side);
+      handle.setAttribute('aria-hidden', 'true');
+      handle.appendChild(ownBox('position:absolute;inset:28% 15%;box-sizing:border-box;border:solid rgb(' + SPACE_COLOR + ');' +
+        'border-radius:99px;background:#fff;pointer-events:none'));
+      [band, label, handle].forEach(function (box) { document.documentElement.appendChild(box); });
+      spaceParts[side] = { band: band, label: label, handle: handle };
+    });
+  }
+
+  // The side whose space changes, or changed last and is not saved.
+  function changingSpace() {
+    if (spaceDrag) return spaceDrag.side;
+    var side = function (prop) { return prop === 'padding-top' ? 'top' : prop === 'padding-bottom' ? 'bottom' : null; };
+    if (preview && preview.el === spaces.el && side(preview.prop)) return side(preview.prop);
+    var own = overrides[spaces.key] ? overrides[spaces.key].props : {};
+    return Object.keys(own).map(side).filter(Boolean).pop() || null;
+  }
+
+  function drawSpaces() {
+    if (spaces && (!spaces.el || !spaces.el.isConnected)) spaces.el = findEdited(spaces.selector);
+    if (!spaces || !spaces.el || !spaces.el.getClientRects().length) {
+      if (spaceParts) ['top', 'bottom'].forEach(function (side) {
+        ['band', 'label', 'handle'].forEach(function (part) { spaceParts[side][part].style.display = 'none'; });
+      });
+      return;
+    }
+    if (!spaceParts) makeSpaceParts();
+    var el = spaces.el;
+    var cs = getComputedStyle(el);
+    var r = el.getBoundingClientRect();
+    // As large as the page draws it, where a transform scales it.
+    var k = spaceScale(el);
+    var px = 1 / spaces.scale;
+    var changing = changingSpace();
+    ['top', 'bottom'].forEach(function (side) {
+      var part = spaceParts[side];
+      var name = side === 'top' ? 'Top' : 'Bottom';
+      var size = parseFloat(cs['padding' + name]) || 0;
+      var border = (parseFloat(cs['border' + name + 'Width']) || 0) * k;
+      var high = size * k;
+      var top = side === 'top' ? r.top + border : r.bottom - border - high;
+      var alpha = side === changing ? [0.34, 0.75] : [0.12, 0.3];
+      var line = 1.5 * px + 'px';
+      part.band.style.cssText += ';display:block;left:' + r.left + 'px;top:' + top + 'px;width:' + r.width + 'px;height:' + high + 'px;' +
+        'background:repeating-linear-gradient(135deg,rgba(' + SPACE_COLOR + ',' + alpha[1] + ') 0 ' + line + ',transparent ' + line + ' ' + 6 * px + 'px),' +
+        'rgba(' + SPACE_COLOR + ',' + alpha[0] + ')';
+      part.band.setAttribute('data-od-changing', String(side === changing));
+      part.label.textContent = spaces.words[side] + ' ' + Math.round(size * 100) / 100;
+      part.label.style.cssText += ';display:block;left:' + (r.left + r.width / 2) + 'px;top:' + (top + high / 2) + 'px;font-size:' + 11 * px + 'px;' +
+        'opacity:' + (side === changing ? 1 : 0.8);
+      // Where the space meets what is in the section. That edge of the space
+      // below stays where it is: in a drag the handle goes along by itself.
+      var edge = side === 'top' ? top + high : top;
+      if (side === 'bottom' && spaceDrag && spaceDrag.side === side) edge += (size - spaceDrag.from) * k;
+      part.handle.style.cssText += ';display:block;left:' + (r.left + r.width / 2) + 'px;top:' + edge + 'px;' +
+        'width:' + 44 * px + 'px;height:' + 18 * px + 'px';
+      part.handle.firstChild.style.borderWidth = line;
+      // Beside the handle where the two would meet.
+      if (high < 32 * px) part.label.style.left = r.left + r.width / 2 + 62 * px + 'px';
+    });
+  }
+
+  function spaceScale(el) {
+    return (el.offsetHeight && el.getBoundingClientRect().height / el.offsetHeight) || 1;
+  }
+
+  function tellSpaceDrag(state, value, fine) {
+    postKeyed({
+      type: 'od:space-drag', key: EDIT_KEY, selector: spaces.selector, element: spaces.key,
+      side: spaceDrag.side, state: state, value: value, fine: !!fine
+    });
+  }
+
+  function endSpaceDrag(state) {
+    if (spaceDrag.moved) tellSpaceDrag(state, 0);
+    spaceDrag = null;
+    later(redrawOutlines);
+  }
+
+  // A press on a handle, or a drag from it: nothing else hears of it. True
+  // when `e` was one.
+  function onSpacePointer(e) {
+    if (!editMode || !e.isTrusted || !spaces) return false;
+    if (!spaceDrag && !onHandle(e.target)) return false;
+    var mine = spaceDrag && e.pointerId === spaceDrag.pointer;
+    e.stopImmediatePropagation();
+    if (e.type !== 'touchstart' && e.type !== 'touchend') e.preventDefault();
+    if (e.type === 'pointerdown' && !spaceDrag && e.button === 0 && e.isPrimary) {
+      finishEdit();
+      var side = spaceParts.top.handle.contains(e.target) ? 'top' : 'bottom';
+      var cs = getComputedStyle(spaces.el);
+      spaceDrag = {
+        side: side, pointer: e.pointerId, y: e.clientY, moved: false, k: spaceScale(spaces.el),
+        from: parseFloat(side === 'top' ? cs.paddingTop : cs.paddingBottom) || 0
+      };
+      // It goes on over the edge of the frame.
+      try { spaceParts[side].handle.setPointerCapture(e.pointerId); } catch (_) {}
+      drawSpaces();
+    } else if (e.type === 'pointermove' && mine) {
+      var by = e.clientY - spaceDrag.y;
+      if (!spaceDrag.moved && Math.abs(by) * spaces.scale < MIN_DRAG) return true;
+      spaceDrag.moved = true;
+      tellSpaceDrag('move', Math.max(0, spaceDrag.from + by / spaceDrag.k), e.shiftKey);
+    } else if (e.type === 'pointerup' && mine) {
+      endSpaceDrag('end');
+    } else if ((e.type === 'pointercancel' || e.type === 'lostpointercapture') && mine) {
+      endSpaceDrag('cancel');
+    }
+    return true;
+  }
+  ['pointermove', 'pointercancel', 'lostpointercapture'].forEach(function (type) {
+    window.addEventListener(type, onSpacePointer, true);
+  });
 
   // Both outlines again, where their elements are now: a style tried, a text
   // or an image that came moved them (a transition: at each of its steps).
@@ -3243,6 +3450,72 @@
 
   var inspectedAt = null; // the last `od:inspect-result`: { key, selector, el, alike, bare }
 
+  // The styles of `el`, whose key is `key`, and those set by hand on it.
+  function readStyles(el, cs, key) {
+    var read = { styles: {}, colors: {}, exact: {}, overrides: {}, before: {}, kept: [] };
+    INSPECT_PROPS.forEach(function (p) {
+      read.styles[p] = cs.getPropertyValue(p);
+      var swatch = /color$/.test(p) && swatchOf(read.styles[p]);
+      if (swatch) {
+        read.colors[p] = swatch;
+        read.exact[p] = paintOf(read.styles[p]);
+      }
+    });
+    read.image = cs.backgroundImage === 'none' ? null : cs.backgroundImage.slice(0, MAX_IMAGE_CHARS);
+    var own = overrides[key] ? overrides[key].props : {};
+    Object.keys(own).forEach(function (p) {
+      read.overrides[p] = own[p].value;
+      read.before[p] = (/color$/.test(p) && paintOf(own[p].from)) || own[p].from.slice(0, MAX_IMAGE_CHARS);
+      if (own[p].kept) read.kept.push(p);
+    });
+    return read;
+  }
+
+  // The equal elements that stand next to each other, `el` among them, in page
+  // order (#696): of one tag, and of one class in the source, or both of a
+  // class that says card (`card`, `card featured`). One that a script made is
+  // not in the source, and one that is not seen is not counted. Empty when `el`
+  // is alone, or they are too many to change at once.
+  var MAX_CARDS = 40;
+  var CARD_CLASS = /(^|[_-])card([_-]|$)/i;
+
+  function cardsOf(el) {
+    var classes = function (o) {
+      var rec = recOf.get(o);
+      var has = rec ? rec.attrs['class'] : o.getAttribute('class');
+      return (has || '').split(/\s+/).filter(Boolean).sort();
+    };
+    var own = classes(el);
+    var equal = function (o) {
+      if (o.tagName !== el.tagName) return false;
+      var its = classes(o);
+      return (own.length > 0 && its.join(' ') === own.join(' ')) ||
+        its.some(function (c) { return CARD_CLASS.test(c) && own.indexOf(c) !== -1; });
+    };
+    var walk = function (step) {
+      var found = [];
+      for (var o = el[step]; o; o = o[step]) {
+        if (CODE_TAGS.test(o.tagName.toUpperCase()) || o.hasAttribute('data-od-bridge-ui')) continue;
+        if (MARKED && rootRec && !recOf.get(o) && !remadeOf(o)) continue;
+        if (!equal(o)) break;
+        if (o.getClientRects().length) found.push(o);
+      }
+      return found;
+    };
+    var all = walk('previousElementSibling').reverse().concat(el, walk('nextElementSibling'));
+    return all.length > 1 && all.length <= MAX_CARDS ? all : [];
+  }
+
+  function readCard(el) {
+    var key = editKey(el);
+    var read = readStyles(el, getComputedStyle(el), key);
+    read.selector = editSelector(el);
+    read.element = key;
+    read.tag = el.tagName.toLowerCase();
+    read.text = plainText(el);
+    return read;
+  }
+
   // `text`: Find's match, as for `mark`; an element without it is missing.
   // `again`: after a change the host asked for.
   // `rest`: the pointer has left the page, so that no `:hover` of it is told.
@@ -3260,25 +3533,9 @@
       return;
     }
     var cs = getComputedStyle(el);
-    var styles = {};
-    var colors = {};
-    var exact = {};
-    INSPECT_PROPS.forEach(function (p) {
-      styles[p] = cs.getPropertyValue(p);
-      var swatch = /color$/.test(p) && swatchOf(styles[p]);
-      if (swatch) {
-        colors[p] = swatch;
-        exact[p] = paintOf(styles[p]);
-      }
-    });
-    var own = overrides[key] ? overrides[key].props : {};
-    var set = {};
-    var before = {};
-    Object.keys(own).forEach(function (p) {
-      set[p] = own[p].value;
-      before[p] = (/color$/.test(p) && paintOf(own[p].from)) || own[p].from.slice(0, MAX_IMAGE_CHARS);
-    });
+    var read = readStyles(el, cs, key);
     var info = describe(el);
+    var facts = factsOf(el);
     postKeyed({
       type: 'od:inspect-result',
       key: EDIT_KEY,
@@ -3288,17 +3545,18 @@
       tag: info.tag,
       text: info.text,
       rect: info.rect,
-      styles: styles,
-      colors: colors,
-      exact: exact,
-      image: cs.backgroundImage === 'none' ? null : cs.backgroundImage.slice(0, MAX_IMAGE_CHARS),
+      styles: read.styles,
+      colors: read.colors,
+      exact: read.exact,
+      image: read.image,
       contrast: hasOwnText(el) ? contrastOf(el, cs) : worstInside(el),
-      overrides: set,
-      before: before,
+      overrides: read.overrides,
+      before: read.before,
       textOnly: isTextOnly(el),
-      kept: Object.keys(own).filter(function (p) { return own[p].kept; }),
+      kept: read.kept,
       mobile: smallScreenProps(el),
-      facts: factsOf(el),
+      facts: facts,
+      cards: facts.card ? cardsOf(el).map(readCard) : [],
       alike: near,
       rest: !!rest,
       calm: !bare && !pointerIn && !el.matches(':hover') && !changesColour(el)
@@ -3895,6 +4153,18 @@
     redrawOutlines();
   }
 
+  // Styles set in one step, also on elements beside the one picked: [{ selector,
+  // element, prop, value }]. The host hears of those that the page has no more.
+  function setItems(items) {
+    var gone = [];
+    items.forEach(function (it) {
+      var selector = String(it.selector || '');
+      if (findEdited(selector)) setOverride(selector, keyIn(it), it.prop, it.value);
+      else gone.push({ selector: selector, element: keyIn(it), prop: String(it.prop || '') });
+    });
+    if (gone.length) post('od:inspect-replay-skipped', { items: gone });
+  }
+
   // ---------------------------------------------------------------------
   // Preview (#696): styles shown on the element picked while the pointer rests
   // on a colour, a font or an alignment, or a ruler is dragged. They are no
@@ -3903,11 +4173,11 @@
   // ---------------------------------------------------------------------
   var PREVIEW_FADE = ' 120ms ease-out';
   var MAX_PREVIEW_MS = 50;
-  var KEEPS_PREVIEW = /^od:(preview-set|preview-clear|place-request|mark|not-in-source|size-request|slide-state-request)$/;
+  var KEEPS_PREVIEW = /^od:(preview-set|preview-clear|place-request|mark|mark-cards|spaces|not-in-source|size-request|slide-state-request)$/;
   var clock = performance.now.bind(performance); // the page may have its own
-  // { el, selector, prop, was and set: its style attribute before and now, top:
-  // where it was in the window, x and y: where the page was scrolled to, scrolled,
-  // stays: a scroll does not move it }
+  // { parts: [{ el, selector, was and set: its style attribute before and now }],
+  // el: the one picked, prop, top: where that one was in the window, x and y:
+  // where the page was scrolled to, scrolled, stays: a scroll does not move it }
   var preview = null;
   var slowPreviews = Object.create(null); // property: how many in a row were slow
   var afterPreview = [];
@@ -3941,34 +4211,49 @@
     return false;
   }
 
-  function setPreview(selector, styles) {
-    var el = findEdited(selector);
-    styles = (Array.isArray(styles) ? styles : []).filter(function (s) { return s && PROP_RE.test(String(s.prop)); });
-    var prop = styles.length ? styles[0].prop : '';
+  // `also`: the same moment on other elements, [{ selector, styles }] (all the
+  // cards). It is one preview still.
+  function setPreview(selector, styles, also) {
+    var clean = function (list) {
+      return (Array.isArray(list) ? list : []).filter(function (s) { return s && PROP_RE.test(String(s.prop)); });
+    };
+    var wanted = [{ selector: selector, styles: styles }].concat(Array.isArray(also) ? also.slice(0, MAX_CARDS) : []).map(function (w) {
+      return { el: findEdited(String(w.selector || '')), selector: String(w.selector || ''), styles: clean(w.styles) };
+    });
+    var el = wanted[0].el;
+    wanted = wanted.filter(function (w) { return w.el && w.styles.length; });
+    var prop = wanted.length ? wanted[0].styles[0].prop : '';
     // Slow twice in a row: no more of them until the page loads again.
     if (!el || !prop || editing || slowPreviews[prop] >= 2) {
       clearPreview();
       return;
     }
-    if (preview && (preview.el !== el || preview.prop !== prop || el.getAttribute('style') !== preview.set)) clearPreview();
+    var goesOn = preview && preview.prop === prop && preview.parts.length === wanted.length && preview.parts.every(function (p, i) {
+      return p.el === wanted[i].el && p.el.getAttribute('style') === p.set;
+    });
+    if (!goesOn) clearPreview();
     if (!preview) {
       preview = {
-        el: el, selector: selector, prop: prop, was: el.getAttribute('style'), set: null,
-        top: el.getBoundingClientRect().top, x: window.scrollX, y: window.scrollY, scrolled: 0
+        parts: wanted.map(function (w) {
+          return { el: w.el, selector: w.selector, was: w.el.getAttribute('style'), set: null };
+        }),
+        el: el, prop: prop, top: el.getBoundingClientRect().top, x: window.scrollX, y: window.scrollY, scrolled: 0
       };
     }
     var fades = /color$/.test(prop) && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     var start = clock();
-    touch(el, 'style', function () {
-      el.style.setProperty('transition', fades ? styles.map(function (s) { return s.prop + PREVIEW_FADE; }).join(', ') : 'none', 'important');
-      styles.forEach(function (s) {
-        // One that wins over a rule of the page goes on so.
-        el.style.setProperty(s.prop, String(s.value), el.style.getPropertyPriority(s.prop));
+    wanted.forEach(function (w, i) {
+      touch(w.el, 'style', function () {
+        w.el.style.setProperty('transition', fades ? w.styles.map(function (s) { return s.prop + PREVIEW_FADE; }).join(', ') : 'none', 'important');
+        w.styles.forEach(function (s) {
+          // One that wins over a rule of the page goes on so.
+          w.el.style.setProperty(s.prop, String(s.value), w.el.style.getPropertyPriority(s.prop));
+        });
       });
+      preview.parts[i].set = w.el.getAttribute('style');
     });
     if (!preview.stays) preview.stays = !keepPlace(el, preview.top);
     slowPreviews[prop] = clock() - start > MAX_PREVIEW_MS ? (slowPreviews[prop] || 0) + 1 : 0;
-    preview.set = el.getAttribute('style');
     preview.scrolled = window.scrollY;
     redrawOutlines();
   }
@@ -3977,6 +4262,14 @@
     var p = preview;
     if (!p) return;
     preview = null;
+    p.parts.forEach(putBackPart);
+    if (window.scrollY === p.scrolled && p.scrolled !== p.y) window.scrollTo({ left: p.x, top: p.y, behavior: 'instant' });
+    redrawOutlines();
+    afterPreview.splice(0).forEach(function (read) { later(function () { whenPlain(read); }); });
+  }
+
+  // The style that the element `p` of a preview had.
+  function putBackPart(p) {
     var el = p.el;
     if (!el.isConnected) {
       // A script made it again, with the preview in its HTML.
@@ -4011,9 +4304,6 @@
       // A page may forbid the attribute (its CSP), but not the property.
       if (p.was && !el.style.length) el.style.cssText = p.was;
     });
-    if (window.scrollY === p.scrolled && p.scrolled !== p.y) window.scrollTo({ left: p.x, top: p.y, behavior: 'instant' });
-    redrawOutlines();
-    afterPreview.splice(0).forEach(function (read) { later(function () { whenPlain(read); }); });
   }
 
   // The computed value of `prop` with none of `own`, the styles set by hand:
@@ -4286,6 +4576,10 @@
   function setEditMode(on, doc) {
     if (!on) finishEdit();
     editMode = !!on;
+    if (!on) {
+      markCards([]);
+      setSpaces(null);
+    }
     editDoc = typeof doc === 'string' ? doc : null;
   }
 
@@ -4302,7 +4596,7 @@
   var pressedInText = false;
 
   function onEditPress(e) {
-    if (!editMode || !e.isTrusted) return;
+    if (!editMode || !e.isTrusted || onSpacePointer(e)) return;
     e.stopImmediatePropagation();
     var inside = typingIn(e.target);
     switch (e.type) {
@@ -4696,6 +4990,12 @@
         mark(data.selector ? String(data.selector) : null, !!data.scroll,
           typeof data.text === 'string' ? data.text : null);
         break;
+      case 'od:mark-cards':
+        markCards(data.items);
+        break;
+      case 'od:spaces':
+        setSpaces(data);
+        break;
       case 'od:layers-request':
         layers();
         break;
@@ -4710,13 +5010,14 @@
         askColors(String(data.selector || ''), keyIn(data));
         break;
       case 'od:inspect-set':
-        setOverride(String(data.selector || ''), keyIn(data), data.prop, data.value);
+        if (Array.isArray(data.items)) setItems(data.items);
+        else setOverride(String(data.selector || ''), keyIn(data), data.prop, data.value);
         if (held && !stays) keepPlace(held, top);
         if (held) redrawOutlines();
         inspectResult(String(data.selector || ''), keyIn(data), null, true);
         break;
       case 'od:preview-set':
-        setPreview(String(data.selector || ''), data.styles);
+        setPreview(String(data.selector || ''), data.styles, data.also);
         break;
       case 'od:preview-clear':
         clearPreview();
@@ -4730,7 +5031,11 @@
             resetOverride(key, null);
           });
         } else {
-          resetOverride(keyIn(data), data.prop ? String(data.prop) : null, String(data.selector));
+          if (Array.isArray(data.items)) {
+            data.items.forEach(function (it) { resetOverride(keyIn(it), String(it.prop), String(it.selector || '')); });
+          } else {
+            resetOverride(keyIn(data), data.prop ? String(data.prop) : null, String(data.selector));
+          }
           inspectResult(String(data.selector), keyIn(data), null, true);
         }
         break;

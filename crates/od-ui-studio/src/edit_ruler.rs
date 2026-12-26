@@ -1,7 +1,7 @@
 //! The ruler of the Edit strip (#696), for a size or a space. Its marks and
 //! where it stops are in [`crate::ruler`].
 
-use super::edit_preview::Styles;
+use super::edit_preview::value_styles;
 use super::edit_strip::{tried, try_value};
 use super::studio::StudioCtx;
 use super::tasks::live;
@@ -34,18 +34,27 @@ pub(super) fn reading(ctx: StudioCtx, el: &ElementName, prop: &'static str) -> M
         if let Some((_, at)) = ctx.tools.manual.preview.drag.get().filter(|d| d.0 == prop) {
             return Reading::One(at);
         }
+        size_now(ctx, &el, prop)
+    })
+}
+
+/// What `el`, the element picked, has for `prop`, with the cards that change
+/// with it: the size tried, else what the page shows.
+pub(super) fn size_now(ctx: StudioCtx, el: &ElementName, prop: &str) -> Reading {
+    let of = |el: ElementName| {
         let one = tried(ctx, &el, prop).map(|o| Reading::of(strip::plain_value(&o.value)));
         // Typed in another unit (`3em`): the page says how many pixels.
         one.filter(|r| !matches!(r, Reading::Other(_)))
             .unwrap_or_else(|| shown(ctx, &el, prop))
-    })
+    };
+    Reading::all(ctx.targets(el).into_iter().map(of).collect())
 }
 
 /// What the page shows for `prop` of `el`.
 fn shown(ctx: StudioCtx, el: &ElementName, prop: &str) -> Reading {
     let value = ctx.tools.inspected.with(|i| {
-        let i = i.as_ref().filter(|i| i.el == *el)?;
-        i.styles.get(prop).map(|v| strip::rounded(v))
+        let seen = i.as_ref()?.seen(el)?;
+        seen.styles.get(prop).map(|v| strip::rounded(v))
     });
     Reading::of(&value.unwrap_or_default())
 }
@@ -92,16 +101,26 @@ pub(super) fn ruler(
             Some(Scale::new(prop, icon, s.page.deck, &had, used, width))
         })
     });
+    Effect::new(move |_| m.handles.ruler(prop, scale.get()));
+    on_cleanup(move || m.handles.ruler(prop, None));
     // What the page has with nothing tried, for the band between the two: after
-    // a Save not what it had when it was picked.
+    // a Save not what it had when it was picked. None where cards that change
+    // together had other sizes.
     let was = Memo::new(move |_| {
-        el.with_value(|el| {
-            tried(ctx, el, prop)?;
+        let of = |el: ElementName| {
+            tried(ctx, &el, prop)?;
             ctx.tools.inspected.with(|i| {
-                let i = i.as_ref().filter(|i| i.el == *el)?;
-                Reading::of(&strip::rounded(i.before.get(prop)?)).from()
+                let seen = i.as_ref()?.seen(&el)?;
+                Some(Reading::of(&strip::rounded(seen.before.get(prop)?)))
             })
-        })
+        };
+        let targets = el.with_value(|el| ctx.targets(el));
+        let several = targets.len() > 1;
+        let all: Option<Vec<Reading>> = targets.into_iter().map(of).collect();
+        match Reading::all(all?) {
+            Reading::Mixed(_) if several => None,
+            was => was.from(),
+        }
     });
     let grab = StoredValue::new(None::<Grab>);
 
@@ -143,11 +162,8 @@ pub(super) fn ruler(
             return;
         }
         drag.set(Some((prop, to)));
-        let styles: Styles = props
-            .iter()
-            .map(|p| (*p, format!("{}px", short(to))))
-            .collect();
-        el.with_value(|el| ctx.preview_now(el, &styles));
+        let size = format!("{}px", short(to));
+        ctx.preview_now(&el.with_value(|el| value_styles(ctx, el, props, &size)));
     };
     let down = move |ev: web_sys::PointerEvent| {
         grab.set_value(None);

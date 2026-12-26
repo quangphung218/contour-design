@@ -222,18 +222,17 @@ pub struct Row {
 }
 
 /// The swatches of a control with room for `room`. `first`: the colour that
-/// the element had when it was picked; `now`: the one it has. Both are there,
-/// also when the page hardly uses them; a colour that is none (`transparent`)
-/// has no swatch. Only the last swatch gives its place to another `now`.
+/// each of the elements had when they were picked, the picked one's at the
+/// start; `now`: the one it has. All are there, also when the page hardly uses
+/// them; a colour that is none (`transparent`) has no swatch. Only the last
+/// swatch gives its place to another `now`.
 #[must_use]
-pub fn row(all: &[Swatch], first: &str, now: &Swatch, room: usize) -> Row {
-    let has = |list: &[Swatch], value: &str| {
-        channels(value).is_none() || nearest(list.iter().map(|s| s.value.as_str()), value).is_some()
-    };
+pub fn row(all: &[Swatch], first: &[String], now: &Swatch, room: usize) -> Row {
+    let at = |list: &[Swatch], value: &str| nearest(list.iter().map(|s| s.value.as_str()), value);
+    let has = |list: &[Swatch], value: &str| channels(value).is_none() || at(list, value).is_some();
     let mut shown: Vec<Swatch> = all.iter().take(room).cloned().collect();
     let place = |value: &str| {
-        let at = nearest(all.iter().map(|s| s.value.as_str()), value);
-        at.map_or_else(
+        at(all, value).map_or_else(
             || Swatch {
                 value: value.to_owned(),
                 var: None,
@@ -241,21 +240,22 @@ pub fn row(all: &[Swatch], first: &str, now: &Swatch, room: usize) -> Row {
             |at| all[at].clone(),
         )
     };
-    if !has(&shown, first) {
-        shown.truncate(room.saturating_sub(1));
-        shown.insert(0, place(first));
+    // The last swatch that none of the elements had gives its place.
+    let make_room = |shown: &mut Vec<Swatch>| {
+        let had: Vec<_> = first.iter().filter_map(|f| at(shown, f)).collect();
+        if shown.len() >= room {
+            let free = (0..shown.len()).rev().find(|i| !had.contains(i));
+            shown.remove(free.unwrap_or(shown.len() - 1));
+        }
+    };
+    for first in first.iter().take(room.max(1)).rev() {
+        if !has(&shown, first) {
+            make_room(&mut shown);
+            shown.insert(0, place(first));
+        }
     }
     if !has(&shown, &now.value) {
-        if shown.len() >= room {
-            // Not the one that the element had.
-            let had = nearest(shown.iter().map(|s| s.value.as_str()), first);
-            let last = shown.len() - 1;
-            shown.remove(if had == Some(last) && last > 0 {
-                last - 1
-            } else {
-                last
-            });
-        }
+        make_room(&mut shown);
         shown.push(match &now.var {
             Some(_) => now.clone(),
             None => place(&now.value),
@@ -418,6 +418,27 @@ mod tests {
         assert_eq!(css(&ordered(&p, None)), ["var(--here)", "var(--far)"]);
     }
 
+    /// Three cards, each with a colour that the page hardly uses.
+    #[test]
+    fn each_colour_that_the_cards_had_has_its_swatch() {
+        let all = many(40);
+        let had = [30, 35, 38].map(|i| all[i].value.clone());
+        let r = row(&all, &had, &all[30], 6);
+        assert_eq!(r.shown.len(), 6);
+        for h in &had {
+            assert!(
+                r.shown.iter().any(|s| s.value == *h),
+                "{h}: {:?}",
+                css(&r.shown)
+            );
+        }
+        // Another one for all: those stay where they are.
+        let next = row(&all, &had, &all[20], 6);
+        assert_eq!(css(&next.shown)[..5], css(&r.shown)[..5]);
+        assert_eq!(next.shown[5].value, all[20].value);
+        assert!(!row(&all, &had, &all[30], 2).shown.is_empty());
+    }
+
     #[test]
     fn colours_that_look_the_same_are_one() {
         assert!(near("#1d3fae", "#1e40af").is_some());
@@ -464,21 +485,26 @@ mod tests {
     #[test]
     fn seven_are_shown_and_forty_more() {
         let all = many(60);
-        let r = row(&all, "transparent", &plain("transparent"), ROOM);
+        let r = row(&all, &["transparent".into()], &plain("transparent"), ROOM);
         assert_eq!((r.shown.len(), r.more.len()), (7, 40));
         assert_eq!(r.shown[..], all[..7]);
         assert_eq!(r.more[..], all[7..47]);
-        let r = row(&all[..40], &all[2].value, &all[2], ROOM);
+        let r = row(&all[..40], &[all[2].value.clone()], &all[2], ROOM);
         assert_eq!((r.shown.len(), r.more.len()), (7, 33));
         // "None" and a gradient have two of the seven places.
         assert_eq!(
-            row(&all, "transparent", &plain("transparent"), ROOM - 2)
-                .shown
-                .len(),
+            row(
+                &all,
+                &["transparent".into()],
+                &plain("transparent"),
+                ROOM - 2
+            )
+            .shown
+            .len(),
             5
         );
         assert_eq!(
-            row(&[], "transparent", &plain("transparent"), ROOM),
+            row(&[], &["transparent".into()], &plain("transparent"), ROOM),
             Row::default()
         );
     }
@@ -504,21 +530,21 @@ mod tests {
     fn the_colour_in_use_is_always_shown() {
         let all = many(20);
         let had = &all[12];
-        let r = row(&all, &had.value, had, ROOM);
+        let r = row(&all, &[had.value.clone()], had, ROOM);
         assert_eq!(r.shown.len(), 7);
         assert_eq!(r.shown[0], *had);
         assert_eq!(r.shown[1..], all[..6]);
         assert!(!r.more.contains(had));
         // Another one is picked behind "+": the one it had stays too.
-        let next = row(&all, &had.value, &all[15], ROOM);
+        let next = row(&all, &[had.value.clone()], &all[15], ROOM);
         assert_eq!(next.shown[..6], r.shown[..6]);
         assert_eq!(next.shown[6], all[15]);
         assert!(next.more.contains(&all[5]) && !next.more.contains(&all[15]));
         // It had the last one: that is not the one to go.
-        let last = row(&all, &all[6].value, &all[15], ROOM);
+        let last = row(&all, &[all[6].value.clone()], &all[15], ROOM);
         assert_eq!(last.shown[5..], [all[6].clone(), all[15].clone()]);
         // A colour typed, which the page does not have.
-        let typed = row(&all, &all[0].value, &plain("#123456"), ROOM);
+        let typed = row(&all, &[all[0].value.clone()], &plain("#123456"), ROOM);
         assert_eq!(typed.shown[6], plain("#123456"));
         assert_eq!(typed.shown[..6], all[..6]);
     }
