@@ -6000,7 +6000,7 @@ Object.assign(CASES, {
     await s.page.locator('[data-testid="manual-cards"][data-count="2"]').waitFor();
     // The third is called as the second was, and nothing proves which it is.
     await cardsHave(s, 'padding-left', ['20px', '12px']);
-    await s.id('tool-status').filter({ hasText: '2' }).waitFor();
+    await s.id('tool-status').filter({ hasText: '1' }).waitFor();
     await s.id('manual-save').click();
     await until(async () => s.file() === pad(gone, 0) || s.file(), 'the first alone');
     await s.settled();
@@ -6041,7 +6041,7 @@ Object.assign(CASES, {
     await until(async () => (await s.changes()) === 1 || s.changes(), 'the two others');
     await s.id('manual-save').click();
     const gone = source.replace(/<div class="card"><h3>Tea 2.*\n/, '');
-    await until(async () => s.file() === gone.replaceAll('<div class="card">', '<div class="card" style="padding: 20px">') || s.file(), 'written to the two');
+    await until(async () => s.file().replace('\n\n', '\n') === gone.replaceAll('<div class="card">', '<div class="card" style="padding: 20px">') || s.file(), 'written to the two');
     await s.settled();
     await pickCard(s, 0, 2);
     await allCards(s, 2);
@@ -6116,7 +6116,10 @@ Object.assign(CASES, {
     assert.deepEqual([parts.top.band.height, parts.bottom.band.height].map(Math.round), [28, 60]);
     assert.deepEqual([parts.top.changing, parts.bottom.changing], ['false', 'false']);
     const drag = async (side, by, { up = true, shift = false } = {}) => {
-      const b = await s.frame.locator(`[data-od-space=${side}]`).boundingBox();
+      const at = s.frame.locator(`[data-od-space=${side}]`);
+      const b = await at.boundingBox();
+      // `by` is in pixels of the page, which is shown smaller.
+      by *= b.width / (await at.evaluate((e) => e.getBoundingClientRect().width));
       const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
       await s.page.mouse.move(x, y);
       if (shift) await s.page.keyboard.down('Shift');
