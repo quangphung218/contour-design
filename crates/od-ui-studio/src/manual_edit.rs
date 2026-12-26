@@ -13,7 +13,9 @@ use super::edit_cards::Cards;
 use super::edit_handles::Handles;
 use super::edit_menu::Clear;
 use super::edit_preview::Preview;
-use super::preview_tools::{drop_sent, follow_styles, stepped_overrides, style_edits};
+use super::preview_tools::{
+    drop_removed, drop_sent, follow_styles, stepped_overrides, style_edits,
+};
 use super::studio::StudioCtx;
 use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
@@ -1601,6 +1603,8 @@ impl StudioCtx {
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
                     self.styles_written(file, shown, &batch.styles, &load);
+                    // The next element may take the name of one that went.
+                    tools.change_overrides(file, shown, |list| drop_removed(list, &edits));
                     // Last: what was written is found by the names it had.
                     let picked = m.selected.get_untracked();
                     self.follow_places(file, &moved);

@@ -530,13 +530,13 @@ mod tests {
     fn the_colour_in_use_is_always_shown() {
         let all = many(20);
         let had = &all[12];
-        let r = row(&all, &[had.value.clone()], had, ROOM);
+        let r = row(&all, std::slice::from_ref(&had.value), had, ROOM);
         assert_eq!(r.shown.len(), 7);
         assert_eq!(r.shown[0], *had);
         assert_eq!(r.shown[1..], all[..6]);
         assert!(!r.more.contains(had));
         // Another one is picked behind "+": the one it had stays too.
-        let next = row(&all, &[had.value.clone()], &all[15], ROOM);
+        let next = row(&all, std::slice::from_ref(&had.value), &all[15], ROOM);
         assert_eq!(next.shown[..6], r.shown[..6]);
         assert_eq!(next.shown[6], all[15]);
         assert!(next.more.contains(&all[5]) && !next.more.contains(&all[15]));

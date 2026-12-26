@@ -96,6 +96,8 @@
   var headRec = null;
   var byNumber = Object.create(null); // the records of the marks read so far
   var bySource = null; // path in the source -> element, made when asked for
+  // Each `data-od-id` that two elements of the source have; read with it.
+  var sharedIds = Object.create(null);
 
   // `el` is the next one of its tag in `parent`, as the page was loaded.
   // `up` and `step`: what it is in, in the source, and its step from there.
@@ -2113,7 +2115,9 @@
   function sources() {
     if (bySource) return bySource;
     var map = Object.create(null);
+    sharedIds = Object.create(null);
     (function walk(rec) {
+      if (rec.id !== null && map[named(rec.id)]) sharedIds[rec.id] = true;
       [sourceSelector(rec), sourceSelector(rec, true)].forEach(function (path) {
         if (path && !map[path]) map[path] = rec.el;
       });
@@ -2224,13 +2228,14 @@
     return (rec && ownPath(rec)) || editSelector(el);
   }
 
-  // The path of `rec` in the source that is of no other element: a
-  // `data-od-id` that two of them have (a card copied) names the first.
+  // The path of `rec` in the source that is of no other element: not by a
+  // `data-od-id` that two of them have (a card copied), which the daemon
+  // refuses.
   function ownPath(rec) {
-    var path = sourceSelector(rec);
     var from = rec;
     while (from && from.id === null) from = sourceParent(from);
-    return path && from && sources()[named(from.id)] !== from.el ? sourceSelector(rec, true) : path;
+    sources();
+    return sourceSelector(rec, !!from && !!sharedIds[from.id]);
   }
 
   // The key of the element that a message of the host is about.

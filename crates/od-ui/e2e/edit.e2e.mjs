@@ -5780,7 +5780,8 @@ ${styles.map((style, i) => `<div class="card"${more}${style ? ` style="${style}"
 </div>
 <section id="sec"><h2>Part</h2><p>In it.</p></section>${end}
 </body></html>`;
-const EDGE = { position: { x: 4, y: 4 } };
+/** On the space of the card, not on its title, at any zoom. */
+const EDGE = { position: { x: 1.5, y: 1.5 } };
 /** Picks the card `at`, and waits for "This card / All". */
 const pickCard = async (s, at, of = 3) => {
   await s.frame.locator('.card').nth(at).click(EDGE);
@@ -5855,7 +5856,7 @@ Object.assign(CASES, {
     await s.has(source.replace(/padding: (8|16|24)px/g, 'padding: 20px'));
     assert.equal(s.writes.length, before + 1, 'one write');
     assert.equal(lastEdits(s).length, 3);
-    for (const e of lastEdits(s)) assert.ok(e.expect_place, `no place sent: ${JSON.stringify(e)}`);
+    for (const e of lastEdits(s)) assert.ok(e.expectPlace, `no place sent: ${JSON.stringify(e)}`);
     await s.settled();
     // "All" stays, and one Undo takes all three back.
     assert.equal(await s.id('manual-cards-all').getAttribute('aria-checked'), 'true');
@@ -5948,7 +5949,7 @@ Object.assign(CASES, {
       const more2 = options.more ?? '';
       const want = source.split('\n').map((l) => (l.startsWith(`<div class="card"${more2}>`) ? l.replace(`<div class="card"${more2}>`, `<div class="card"${more2} style="padding: 20px">`) : l)).join('\n');
       await until(async () => s.file() === want || s.file(), `${what}: written to each`);
-      for (const e of lastEdits(s)) assert.ok(e.expect_place, `${what}: no place sent`);
+      for (const e of lastEdits(s)) assert.ok(e.expectPlace, `${what}: no place sent`);
       await s.settled();
       // One of them alone.
       await s.id('manual-cards-one').click();
@@ -5997,9 +5998,11 @@ Object.assign(CASES, {
     await until(async () => (await s.frame.locator('.card').count()) === 2, 'two cards');
     await s.settled();
     await s.page.locator('[data-testid="manual-cards"][data-count="2"]').waitFor();
-    await cardsHave(s, 'padding-left', ['20px', '20px']);
+    // The third is called as the second was, and nothing proves which it is.
+    await cardsHave(s, 'padding-left', ['20px', '12px']);
+    await s.id('tool-status').filter({ hasText: '2' }).waitFor();
     await s.id('manual-save').click();
-    await until(async () => s.file() === pad(gone, 0, 1) || s.file(), 'the two that are left');
+    await until(async () => s.file() === pad(gone, 0) || s.file(), 'the first alone');
     await s.settled();
     // The app does not know yet: nothing is written, and it says so.
     s.write('index.html', source);
@@ -6110,7 +6113,7 @@ Object.assign(CASES, {
     await s.ruler('padding-bottom').locator('.ruler-mark').first().waitFor();
     let parts = await spaceParts(s);
     assert.deepEqual([parts.top.label, parts.bottom.label], ['above 28', 'below 60']);
-    assert.deepEqual([parts.top.band.height, parts.bottom.band.height], [28, 60]);
+    assert.deepEqual([parts.top.band.height, parts.bottom.band.height].map(Math.round), [28, 60]);
     assert.deepEqual([parts.top.changing, parts.bottom.changing], ['false', 'false']);
     const drag = async (side, by, { up = true, shift = false } = {}) => {
       const b = await s.frame.locator(`[data-od-space=${side}]`).boundingBox();

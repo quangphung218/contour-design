@@ -285,6 +285,16 @@ fn take_answers(tried: &mut [Override], now: &[Override]) -> bool {
     waits
 }
 
+/// What was tried on an element that `edits` removed, and on what was in it,
+/// went with it.
+pub(super) fn drop_removed(list: &mut Vec<Override>, edits: &[ElementEdit]) {
+    let gone = |el: &ElementName| {
+        let mut removed = edits.iter().filter(|e| e.edit.remove);
+        removed.any(|e| e.el == *el || e.el.holds(el))
+    };
+    list.retain(|o| !gone(&o.el));
+}
+
 /// Takes out the overrides that `sent` wrote; one set to another value
 /// since stays.
 pub(super) fn drop_sent(overrides: &mut Vec<Override>, sent: &[Override]) {
@@ -4308,6 +4318,30 @@ mod tests {
         let all = [text, html, gone, style, attributes];
         let all = all.map(|edit| ElementEdit::new(named("p"), edit));
         assert_eq!(text_steps(&all), [step], "the page is told of texts only");
+    }
+
+    /// Three cards changed together, and the second one deleted (#696): the
+    /// third takes its name, and only its own style.
+    #[test]
+    fn a_style_goes_with_the_element_that_is_deleted() {
+        let on = |el: &str| Override {
+            el: ElementName::of_source(el),
+            prop: "padding".into(),
+            ..Override::default()
+        };
+        let mut list = ["a:1", "a:2", "a:2 > p:1", "a:3"].map(on).to_vec();
+        let remove = |remove| SourceEdit {
+            remove,
+            ..SourceEdit::default()
+        };
+        let second = ElementName::of_source("a:2");
+        drop_removed(
+            &mut list,
+            &[ElementEdit::new(second.clone(), remove(false))],
+        );
+        assert_eq!(list.len(), 4);
+        drop_removed(&mut list, &[ElementEdit::new(second, remove(true))]);
+        assert_eq!(list, ["a:1", "a:3"].map(on));
     }
 
     /// New HTML in the page: a style goes to the name, the tag and the text

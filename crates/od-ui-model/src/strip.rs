@@ -529,6 +529,7 @@ mod tests {
             scripted: false,
             unfollowed,
             asked: false,
+            together: 0,
         };
         assert_eq!(style_changes(&[tried("p", "color", true)]), 0);
         assert_eq!(
