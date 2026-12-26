@@ -229,12 +229,15 @@ pub(super) fn cards_switch(ctx: StudioCtx, el: ElementName) -> impl IntoView {
         all.set(to);
     };
     let choose = StoredValue::new_local(choose);
-    let one = move |to: bool, testid: &'static str, wide: String, narrow: String| {
+    // `tiny`: the number alone, for the smallest strip; a screen reader still
+    // reads the words.
+    let one = move |to: bool, testid: &'static str, wide: String, narrow: String, tiny: String| {
         let on = move || all.get() == to;
+        let title = wide.clone();
         view! {
-            <button class="seg" role="radio" data-testid=testid aria-checked=move || on().to_string() tabindex=move || roving(on())
+            <button class="seg" role="radio" title=title data-testid=testid aria-checked=move || on().to_string() tabindex=move || roving(on())
                 class:active=on on:click=move |_| choose.with_value(|c| c(to))>
-                <span class="strip-wide">{wide}</span><span class="strip-narrow">{narrow}</span>
+                <span class="strip-wide">{wide}</span><span class="strip-narrow">{narrow}</span><span class="strip-tiny" aria-hidden="true">{tiny}</span>
             </button>
         }
     };
@@ -245,8 +248,8 @@ pub(super) fn cards_switch(ctx: StudioCtx, el: ElementName) -> impl IntoView {
             view! {
                 <div class="segmented small strip-cards" role="radiogroup" aria-label=t(T::ElCard) data-testid="manual-cards" data-count=n.clone()
                     on:keydown=move |ev| group_keys(&ev, true)>
-                    {one(false, "manual-cards-one", t(T::EditThisCard).to_owned(), t(T::EditOneCard).to_owned())}
-                    {one(true, "manual-cards-all", tf(T::EditAllCards, &[&n]), tf(T::EditAllShort, &[&n]))}
+                    {one(false, "manual-cards-one", t(T::EditThisCard).to_owned(), t(T::EditOneCard).to_owned(), "1".to_owned())}
+                    {one(true, "manual-cards-all", tf(T::EditAllCards, &[&n]), tf(T::EditAllShort, &[&n]), n.clone())}
                 </div>
             }
         })

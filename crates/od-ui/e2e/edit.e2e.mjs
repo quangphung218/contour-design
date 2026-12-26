@@ -6622,33 +6622,33 @@ Object.assign(CASES, {
 /** The header with the cards in the languages with the longest words, both
  * windows, and the pictures of the report. */
 async function cardlooks(browser, name) {
+  const wrong = [];
   const long = 'Fresh green tea from the hills of the north, picked by hand in the early morning';
   const inner = (i) => `<h3>${i === 1 ? long : `Tea ${i + 1}`}</h3><p>Fresh leaf.</p>`;
-  const page = cardsPage(['background: #ffffff; padding: 8px', 'background: #ffcc00; padding: 16px', 'padding: 24px'], { inner }).replace('<div id="row">', '<section id="row" style="padding: 10px"><h2>The teas of this winter and of the spring</h2>').replace('</div>\n<section', '</section>\n<section');
+  const page = cardsPage(['background: #ffffff; padding: 8px', 'background: #ffcc00; padding: 16px', 'padding: 24px'], { inner }).replace('<div id="row">', '<section id="row" style="padding: 10px"><h2>The teas of this winter and of the spring</h2><div style="padding: 9px">').replace('</div>\n<section', '</div></section>\n<section');
   const shots = [['en', 'light'], ['en', 'dark'], ['vi', 'light'], ['vi', 'dark']];
   const plain = ['de', 'fr', 'ru', 'hu'].map((l) => [l, 'light']);
-  for (const [locale, colorScheme] of [...plain, ...shots]) {
+  const asked = process.env.OD_EDIT_LOCALES?.split(',');
+  for (const [locale, colorScheme] of [...plain, ...shots].filter(([l]) => !asked || asked.includes(l))) {
     await config({ locale });
-    for (const [width, height, want] of [[1360, 860, 134], [900, 600, 199]]) {
+    for (const [width, height, want, files] of [[1360, 860, 134, true], [900, 600, 199, false], [900, 600, 199, true]]) {
       const s = await studio(browser, { width, height, colorScheme });
-      const at = `${name} ${locale} ${colorScheme} ${width}x${height}`;
+      const at = `${name} ${locale} ${colorScheme} ${width}x${height}${files ? ' beside the files' : ''}`;
       s.write('index.html', page);
       await s.frame.locator('.card').first().waitFor();
       await s.settled();
-      if (!(await s.id('files-panel').isVisible())) await s.id('show-files').click();
+      if (!files) await s.wide();
       await s.edit();
       const whole = async (what) => {
-        assert.deepEqual(await squeezed(s.page), [], `${at}, ${what}: not whole`);
-        assert.deepEqual(await cut(s.page), [], `${at}, ${what}: text cut`);
+        wrong.push(...[...await squeezed(s.page), ...await cut(s.page)].map((w) => `${at}, ${what}: ${w}`));
         const high = (await s.id('tool-panel').boundingBox()).height;
-        // Beside the open files the strip may be the narrow one.
-        assert.ok(want === 199 ? Math.abs(high - 199) < 1.5 : [134, 199].some((h) => Math.abs(h - high) < 1.5), `${at}, ${what}: ${high} px high`);
+        if (Math.round(high) !== want) wrong.push(`${at}, ${what}: ${high} px high`);
         const head = await s.page.locator('.strip-head').evaluate((h) => [h.scrollWidth - h.clientWidth, h.scrollHeight - h.clientHeight]);
-        assert.ok(head.every((o) => o <= 0), `${at}, ${what}: the header overflows ${head}`);
+        if (head.some((o) => o > 0)) wrong.push(`${at}, ${what}: the header overflows ${head}`);
         const [cards, undo] = await Promise.all(['manual-cards', 'manual-undo'].map((i) => s.id(i).boundingBox()));
-        assert.ok(cards.x + cards.width <= undo.x + 1, `${at}, ${what}: the cards under Undo`);
+        if (cards.x + cards.width > undo.x + 1) wrong.push(`${at}, ${what}: the cards are under Undo`);
       };
-      const shot = (what) => s.page.screenshot({ path: `${OUT}edit-cards-${what}-${name}-${locale}-${colorScheme}-${width}.png` });
+      const shot = (what) => s.page.screenshot({ path: `${OUT}edit-cards-${what}-${name}-${locale}-${colorScheme}-${width}${files ? '-files' : ''}.png` });
       await pickCard(s, 1);
       await whole('this card');
       await allCards(s);
@@ -6669,6 +6669,7 @@ async function cardlooks(browser, name) {
       await s.context.close();
     }
   }
+  assert.deepEqual(wrong, [], 'not whole');
   await config({ locale: 'en' });
 }
 

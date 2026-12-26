@@ -2366,6 +2366,11 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 @container preview (max-width: 780px) {
   .strip-save .strip-sized.strip-wide { display: none; }
   .strip-save .strip-sized.strip-narrow { display: inline-grid; }
+  /* So do the cards. The boxes around them are in the menu: the name of the
+     card has their room. */
+  .strip-cards .strip-wide, .strip-name:has(.strip-cards) > :is(.strip-in, .strip-parent) { display: none; }
+  .strip-cards .strip-narrow, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { display: inline-flex; }
+  .edit-strip .strip-name:has(.strip-cards) .menu-item { display: flex; }
 }
 @container preview (max-width: 680px) {
   .edit-strip, .side-fab { --strip-height: 199px; }
@@ -2396,7 +2401,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-name:has(> .strip-parents) { display: grid; justify-content: start; position: relative; }
   .strip-name:has(> .strip-parents) > .strip-kind { grid-area: 1 / 1; height: 24px; align-items: center; }
   .strip-name:has(> .strip-parents) .strip-kind > .strip-word { text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; }
-  .edit-strip .strip-name > .strip-parents { grid-area: 1 / 1; display: block; }
+  .edit-strip .strip-name > .strip-parents, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { grid-area: 1 / 1; display: block; }
+  .strip-name:has(> .strip-parents) > .strip-cards { grid-area: 1 / 2; }
+  .edit-strip .strip-cards .strip-tiny { display: inline; }
+  .edit-strip .strip-cards .strip-narrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .strip-parents > .icon-btn { width: 100%; }
   .strip-parents > .icon-btn > .ico { visibility: hidden; }
   .edit-strip .strip-parents-own.strip-tiny { display: block; }
