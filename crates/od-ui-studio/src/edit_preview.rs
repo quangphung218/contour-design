@@ -24,6 +24,9 @@ use wasm_bindgen::JsCast;
 /// passes over the colours changes nothing.
 const REST: Duration = Duration::from_millis(80);
 
+/// In place of a style: the picture of an `<img>`.
+pub(super) const PICTURE: &str = "src";
+
 /// Styles to show: each property and its value.
 type Styles = Vec<(&'static str, String)>;
 
@@ -78,6 +81,10 @@ impl Preview {
     /// The arrow keys in a group of choices: they move the focus, and what
     /// they come to shows. Enter chooses it.
     pub fn arrows(self, ev: &web_sys::KeyboardEvent) {
+        // To the box around the element (`StudioCtx::manual_step`).
+        if ev.alt_key() {
+            return;
+        }
         self.keys.set_value(true);
         group_keys(ev, false);
         self.keys.set_value(false);
@@ -124,7 +131,7 @@ impl StudioCtx {
             && untrack(|| !self.tools.typing_now());
         let mut all = wanted.iter().flat_map(|(_, styles)| styles).peekable();
         let some = all.peek().is_some();
-        let known = all.all(|(prop, value)| css_takes(prop, value));
+        let known = all.all(|(prop, value)| *prop == PICTURE || css_takes(prop, value));
         if let Some(shown) = shown.filter(|_| picked && editing && known && some) {
             let also: Vec<_> = others
                 .iter()

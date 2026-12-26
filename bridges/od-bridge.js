@@ -3562,6 +3562,8 @@
       mobile: smallScreenProps(el),
       facts: facts,
       cards: facts.card ? cardsOf(el).map(readCard) : [],
+      name: nameOf(el),
+      around: around(el),
       alike: near,
       rest: !!rest,
       calm: !bare && !pointerIn && !el.matches(':hover') && !changesColour(el)
@@ -3581,6 +3583,51 @@
       type: 'od:place', key: EDIT_KEY, selector: selector, element: key,
       left: r.left, top: r.top, right: r.right, bottom: r.bottom
     });
+  }
+
+  // What `el` is called by the page: its first heading, its label, and its
+  // number among those like it, for one with neither. As text: the host puts
+  // it into its own page.
+  var MAX_NAME = 300;
+  function nameOf(el) {
+    var heading = '';
+    [].some.call(el.querySelectorAll('h1,h2,h3,h4,h5,h6'), function (h) {
+      return (heading = lineOf(h.innerText || h.textContent));
+    });
+    var list = deckAnnounced ? slides() : [];
+    var like = list.indexOf(el) !== -1 ? list : el.localName === 'section' ? document.getElementsByTagName('section')
+      : [].filter.call(el.parentElement ? el.parentElement.children : [], function (o) {
+        return o.tagName === el.tagName && o.className === el.className;
+      });
+    return {
+      heading: heading,
+      label: lineOf(el.getAttribute('data-od-label')) || lineOf(el.getAttribute('aria-label')),
+      number: [].indexOf.call(like, el) + 1
+    };
+  }
+
+  function lineOf(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
+  }
+
+  // The boxes around `el`, the nearest first. `same`: as large as the one in it.
+  var MAX_AROUND = 40;
+  function around(el) {
+    var out = [];
+    var inner = el.getBoundingClientRect();
+    for (var p = el.parentElement; p && p !== document.body && p !== document.documentElement && out.length < MAX_AROUND; p = p.parentElement) {
+      var r = p.getBoundingClientRect();
+      out.push({
+        selector: editSelector(p),
+        element: editKey(p),
+        tag: p.tagName.toLowerCase(),
+        facts: factsOf(p),
+        name: nameOf(p),
+        same: r.width > 0 && Math.abs(r.width - inner.width) < 1 && Math.abs(r.height - inner.height) < 1
+      });
+      inner = r;
+    }
+    return out;
   }
 
   // The pointer is on an element as it is picked, so what was read may be its
@@ -4216,6 +4263,78 @@
     return false;
   }
 
+  // Shows the picture `src` in the `<img>` `el`, and none of those that a
+  // browser takes before it: of its `srcset`, and of the `<source>`s before it
+  // in its `<picture>`. What it changed, for `hidePicture`.
+  function showPicture(el, src) {
+    var done = [];
+    var put = function (one, name, value) {
+      done.push({ el: one, name: name, was: one.getAttribute(name), now: value });
+      touch(one, name, function () {
+        if (value === null) one.removeAttribute(name);
+        else one.setAttribute(name, value);
+      });
+    };
+    var drop = function (one) {
+      ['srcset', 'sizes'].forEach(function (name) { if (one.hasAttribute(name)) put(one, name, null); });
+    };
+    if (el.parentElement && el.parentElement.localName === 'picture') {
+      for (var o = el.previousElementSibling; o; o = o.previousElementSibling) if (o.localName === 'source') drop(o);
+    }
+    drop(el);
+    put(el, 'src', src);
+    return done;
+  }
+
+  // What a script of the page changed since stays.
+  function hidePicture(done) {
+    done.slice().reverse().forEach(function (d) {
+      if (d.el.getAttribute(d.name) !== d.now) return;
+      touch(d.el, d.name, function () {
+        if (d.was === null) d.el.removeAttribute(d.name);
+        else d.el.setAttribute(d.name, d.was);
+      });
+    });
+  }
+
+  // The pictures chosen and not saved, by the key of their element:
+  // { el, src, done }. The host tells all of them each time.
+  var pictures = Object.create(null);
+  function holdPictures(items) {
+    var next = Object.create(null);
+    items.forEach(function (i) { if (i && typeof i.src === 'string') next[keyIn(i)] = i; });
+    Object.keys(pictures).forEach(function (key) {
+      var p = pictures[key];
+      if (next[key] && next[key].src === p.src && p.el.isConnected) return;
+      hidePicture(p.done);
+      delete pictures[key];
+    });
+    Object.keys(next).forEach(function (key) {
+      var el = pictures[key] ? null : findEdited(String(next[key].selector || ''));
+      if (el && el.localName === 'img') pictures[key] = { el: el, src: next[key].src, done: showPicture(el, next[key].src) };
+    });
+    redrawOutlines();
+  }
+
+  function previewPicture(el, selector, src) {
+    clearPreview();
+    if (el.localName !== 'img') return;
+    var p = preview = {
+      parts: [], el: el, selector: selector, prop: 'src', top: el.getBoundingClientRect().top,
+      x: window.scrollX, y: window.scrollY, scrolled: window.scrollY, picture: null
+    };
+    p.picture = showPicture(el, src);
+    // Its size is known once it is here.
+    p.placed = function () {
+      if (preview !== p) return;
+      keepPlace(el, p.top);
+      p.scrolled = window.scrollY;
+      redrawOutlines();
+    };
+    el.addEventListener('load', p.placed, { once: true });
+    p.placed();
+  }
+
   // `also`: the same moment on other elements, [{ selector, styles }] (all the
   // cards). It is one preview still.
   function setPreview(selector, styles, also) {
@@ -4231,6 +4350,10 @@
     // Slow twice in a row: no more of them until the page loads again.
     if (!el || !prop || editing || slowPreviews[prop] >= 2) {
       clearPreview();
+      return;
+    }
+    if (prop === 'src') {
+      previewPicture(el, wanted[0].selector, String(wanted[0].styles[0].value));
       return;
     }
     var goesOn = preview && preview.prop === prop && preview.parts.length === wanted.length && preview.parts.every(function (p, i) {
@@ -4267,6 +4390,10 @@
     var p = preview;
     if (!p) return;
     preview = null;
+    if (p.picture) {
+      p.el.removeEventListener('load', p.placed);
+      hidePicture(p.picture);
+    }
     p.parts.forEach(putBackPart);
     if (window.scrollY === p.scrolled && p.scrolled !== p.y) window.scrollTo({ left: p.x, top: p.y, behavior: 'instant' });
     redrawOutlines();
@@ -4676,6 +4803,13 @@
       if (down) post('od:edit-esc', {});
       return;
     }
+    // To the box around the one picked, and back. A deck does not see them.
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (down) post('od:edit-step', { up: e.key === 'ArrowUp' });
+      return;
+    }
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     var at = keyTarget();
@@ -5026,6 +5160,13 @@
         break;
       case 'od:preview-clear':
         clearPreview();
+        break;
+      case 'od:pictures':
+        holdPictures(Array.isArray(data.items) ? data.items.slice(0, MAX_LOCATE) : []);
+        break;
+      case 'od:outline':
+        hovered = null;
+        showOverlay(data.selector ? findEdited(String(data.selector)) : null);
         break;
       case 'od:place-request':
         tellPlace(String(data.selector || ''), keyIn(data));

@@ -2103,6 +2103,9 @@ messages! {
     EditRegular => "Regular", "Thường";
     EditMedium => "Medium", "Vừa";
     EditBold => "Bold", "Đậm";
+    EditIn => "in", "trong";
+    EditOtherBoxes => "Other boxes around it", "Khung khác bao quanh";
+    EditPictures => "Pictures in this project", "Ảnh trong dự án";
     EditOtherPicture => "Other", "Ảnh khác";
     EditDescription => "Description", "Mô tả ảnh";
     EditOpens => "Opens", "Mở tới";

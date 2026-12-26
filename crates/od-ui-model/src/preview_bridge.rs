@@ -119,6 +119,12 @@ pub struct Inspected {
     pub mobile: Vec<String>,
     #[serde(default)]
     pub facts: Facts,
+    /// What the page calls it.
+    #[serde(default)]
+    pub name: PageName,
+    /// The boxes around it, the nearest first.
+    #[serde(default)]
+    pub around: Vec<Parent>,
     /// Which one it is, when others on the page read the same.
     #[serde(default)]
     pub alike: Option<Alike>,
@@ -261,6 +267,32 @@ impl Place {
         }
         (self.bottom + GAP - top).min(self.top - GAP).max(0.0)
     }
+}
+
+/// What the page itself calls an element (#696): text of the page, to be shown
+/// as text only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PageName {
+    /// The first heading in it.
+    pub heading: String,
+    /// Its `data-od-label`, else its `aria-label`.
+    pub label: String,
+    /// Which one it is among those like it, from 1.
+    pub number: u32,
+}
+
+/// A box around the element picked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Parent {
+    #[serde(flatten)]
+    pub el: ElementName,
+    pub tag: String,
+    pub facts: Facts,
+    pub name: PageName,
+    /// As large as the element right in it.
+    pub same: bool,
 }
 
 /// The contrast of a text (WCAG), and the least that its size needs.
@@ -610,7 +642,7 @@ pub enum BridgeMsg {
     #[serde(rename = "od:located")]
     Located { items: Vec<Located> },
     #[serde(rename = "od:inspect-result")]
-    InspectResult(Inspected),
+    InspectResult(Box<Inspected>),
     #[serde(rename = "od:page-colors")]
     PageColors(PageColors),
     #[serde(rename = "od:page-sizes")]
@@ -667,6 +699,10 @@ pub enum BridgeMsg {
     /// Esc in the page in edit mode, with no text being typed.
     #[serde(rename = "od:edit-esc")]
     EditEsc,
+    /// Alt+Up or Alt+Down in the page in edit mode: to the box around the
+    /// element picked, or back.
+    #[serde(rename = "od:edit-step")]
+    EditStep { up: bool },
     #[serde(rename = "od:tweaks")]
     Tweaks {
         #[serde(default)]
@@ -843,6 +879,28 @@ pub fn inspect(el: &ElementName) -> Value {
 #[must_use]
 pub fn page_colors_request(el: &ElementName) -> Value {
     about(el, json!({ "type": "od:page-colors-request" }))
+}
+
+/// Host → bridge: the pictures chosen and not saved, all of them, by the `src`
+/// that each `<img>` will have. The page shows these; one no longer in the list
+/// goes back to what it was.
+#[must_use]
+pub fn pictures(items: &[(ElementName, String)]) -> Value {
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(el, src)| about(el, json!({ "src": src })))
+        .collect();
+    json!({ "type": "od:pictures", "items": items })
+}
+
+/// Host → bridge: outline `el` as the pointer on it does; None: no more.
+#[must_use]
+pub fn outline(el: Option<&ElementName>) -> Value {
+    let msg = json!({ "type": "od:outline" });
+    match el {
+        Some(el) => about(el, msg),
+        None => msg,
+    }
 }
 
 /// Host → bridge: tell where `el` is in the window (`od:place`).
