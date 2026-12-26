@@ -6223,7 +6223,7 @@ const EDGE = { position: { x: 1.5, y: 1.5 } };
 const pickCard = async (s, at, of = 3) => {
   await s.frame.locator('.card').nth(at).click(EDGE);
   await s.picked('div');
-  await until(async () => (await s.frame.locator('.card').nth(at).evaluate((e, n) => { try { return e.matches(n); } catch { return false; } }, await s.id('manual-element').getAttribute('title'))) || s.id('manual-element').getAttribute('title'), `the card ${at} picked`);
+  await until(async () => (await s.frame.locator('.card').nth(at).evaluate((e, n) => { try { return e.matches(n); } catch { return false; } }, await s.id('manual-element').getAttribute('data-selector'))) || s.id('manual-element').getAttribute('data-selector'), `the card ${at} picked`);
   if (of) await s.page.locator(`[data-testid="manual-cards"][data-count="${of}"]`).waitFor();
 };
 const cardsHave = async (s, prop, want) => until(async () => {
@@ -6622,7 +6622,9 @@ Object.assign(CASES, {
 /** The header with the cards in the languages with the longest words, both
  * windows, and the pictures of the report. */
 async function cardlooks(browser, name) {
-  const page = cardsPage(['background: #ffffff; padding: 8px', 'background: #ffcc00; padding: 16px', 'padding: 24px']);
+  const long = 'Fresh green tea from the hills of the north, picked by hand in the early morning';
+  const inner = (i) => `<h3>${i === 1 ? long : `Tea ${i + 1}`}</h3><p>Fresh leaf.</p>`;
+  const page = cardsPage(['background: #ffffff; padding: 8px', 'background: #ffcc00; padding: 16px', 'padding: 24px'], { inner }).replace('<div id="row">', '<section id="row" style="padding: 10px"><h2>The teas of this winter and of the spring</h2>').replace('</div>\n<section', '</section>\n<section');
   const shots = [['en', 'light'], ['en', 'dark'], ['vi', 'light'], ['vi', 'dark']];
   const plain = ['de', 'fr', 'ru', 'hu'].map((l) => [l, 'light']);
   for (const [locale, colorScheme] of [...plain, ...shots]) {
