@@ -207,6 +207,37 @@ fn deck_announced(
     (state, keep)
 }
 
+/// What the slide places of a file mean while its frame reports no deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Loading {
+    /// A deck that loads again: the slide it comes back on, its count.
+    Deck { active: u32, count: u32 },
+    /// No deck: it has no slides.
+    Page,
+    /// Not loaded since another file showed: nobody knows yet.
+    Unknown,
+}
+
+/// [`Loading`] of the file `shown`, by what the last load said (`known`)
+/// and the slide remembered (`last`). A deck comes back as
+/// [`deck_announced`] will say.
+fn loading(
+    known: Option<&(String, Option<u32>)>,
+    last: Option<&(String, u32)>,
+    shown: Option<&str>,
+) -> Loading {
+    match known {
+        Some((p, count)) if Some(p.as_str()) == shown => match count {
+            Some(count) => Loading::Deck {
+                active: deck_announced(last, shown, *count).0.active,
+                count: *count,
+            },
+            None => Loading::Page,
+        },
+        _ => Loading::Unknown,
+    }
+}
+
 /// A slide report (`active`) while a restore to `target` waits `left`
 /// more reports: the slide the deck shows, and the reports still to wait
 /// (`None`: the restore is over, `active` is where the user is). On the
@@ -423,6 +454,10 @@ pub struct StudioCtx {
     pub frame_ready: RwSignal<u32>,
     /// Set once the previewed file turns out to be a deck.
     pub deck: RwSignal<Option<DeckState>>,
+    /// What the last load of a file said it is: its path, and its slide
+    /// count if it is a deck. `deck` is `None` from the start of each load
+    /// until the frame reports; this says meanwhile what is loading.
+    deck_known: RwSignal<Option<(String, Option<u32>)>>,
     /// What the exporters accept for the previewed page (`od:export-fit`);
     /// `None` until its bridge says.
     pub export_fit: RwSignal<Option<pb::ExportFit>>,
@@ -600,8 +635,10 @@ impl StudioCtx {
     /// deck back where it was, that slide, not the slide 0 the deck goes
     /// through on the way: what hangs on the slide (a comment draft being
     /// typed in) must not be torn down and built again by a reload.
+    /// The same from the moment the reload starts, before the frame says
+    /// it is a deck: the pins of every slide showed over this one then.
     pub fn shown_slide(self) -> Option<u32> {
-        let slide = self.deck.get().map(|d| d.active);
+        let slide = self.deck_shown().map(|d| d.active);
         let path = self.active_untracked();
         self.restoring
             .with_value(|r| match (r, &path) {
@@ -609,6 +646,37 @@ impl StudioCtx {
                 _ => None,
             })
             .or(slide)
+    }
+
+    /// The deck shown, also while it loads again ([`Loading::Deck`]).
+    pub(super) fn deck_shown(self) -> Option<DeckState> {
+        self.deck.get().or_else(|| match self.loading() {
+            Loading::Deck { active, count } => Some(DeckState { active, count }),
+            Loading::Page | Loading::Unknown => None,
+        })
+    }
+
+    /// Whether nobody knows yet if the file shown is a deck, and on which
+    /// slide it opens: what is on a slide waits for that. Tracked.
+    pub(super) fn slide_unknown(self) -> bool {
+        self.deck.with(Option::is_none) && self.loading() == Loading::Unknown
+    }
+
+    fn loading(self) -> Loading {
+        let shown = self.active();
+        self.deck_known.with(|k| {
+            self.last_slide
+                .with_value(|l| loading(k.as_ref(), l.as_ref(), shown.as_deref()))
+        })
+    }
+
+    /// The frame reports the deck `state`.
+    fn set_deck(self, state: DeckState) {
+        let known = self.active_untracked().map(|p| (p, Some(state.count)));
+        if self.deck_known.with_untracked(|k| *k != known) {
+            self.deck_known.set(known);
+        }
+        self.deck.set(Some(state));
     }
 
     /// [`Self::shown_slide`], untracked: the slide an edit is made on.
@@ -701,6 +769,11 @@ impl StudioCtx {
                 *p = next;
             }
         });
+        if let Some((p, count)) = self.deck_known.get_untracked()
+            && let Some(next) = to(&p)
+        {
+            self.deck_known.set(Some((next, count)));
+        }
         // A text edit not written (QA-087): tied to its file by path too.
         let tools = self.tools;
         if tools
@@ -1743,7 +1816,7 @@ impl StudioCtx {
                 let (shown, keep) = self
                     .last_slide
                     .with_value(|l| deck_announced(l.as_ref(), path.as_deref(), count));
-                self.deck.set(Some(shown));
+                self.set_deck(shown);
                 match keep {
                     Some(i) => {
                         self.restoring
@@ -1778,15 +1851,15 @@ impl StudioCtx {
                     self.restoring.set_value(wait.map(|left| (p, target, left)));
                     if wait.is_some() {
                         // Still on the way: the deck shows the target.
-                        self.deck.set(Some(DeckState {
+                        self.set_deck(DeckState {
                             active: shown,
                             count,
-                        }));
+                        });
                         return;
                     }
                 }
                 let was = self.deck.get_untracked().map(|d| d.active);
-                self.deck.set(Some(DeckState { active, count }));
+                self.set_deck(DeckState { active, count });
                 if let Some(path) = path {
                     self.last_slide.set_value(Some((path, active)));
                 }
@@ -2230,6 +2303,7 @@ pub fn Studio() -> impl IntoView {
         anchors: RwSignal::new(HashMap::new()),
         frame_ready: RwSignal::new(0),
         deck: RwSignal::new(None),
+        deck_known: RwSignal::new(None),
         export_fit: RwSignal::new(None),
         fonts_blocked: RwSignal::new(Vec::new()),
         notes: RwSignal::new(Vec::new()),
@@ -2648,17 +2722,8 @@ fn PreviewPane(ctx: StudioCtx, strip_docks: Memo<bool>) -> impl IntoView {
     // narrow pane shows the same slide, only smaller. Remembered per file:
     // a reload (an auto-save) keeps the slide size instead of flashing the
     // reflowed page until the bridge reports the deck again.
-    let deck_file = RwSignal::new(None::<String>);
-    Effect::new(move |_| {
-        if ctx.deck.with(Option::is_some) {
-            deck_file.set(ctx.active_untracked());
-        }
-    });
-    let deck_shown = Memo::new(move |_| {
-        device.get() == Device::Desktop
-            && (ctx.deck.with(Option::is_some)
-                || deck_file.with(|f| f.is_some() && *f == ctx.active()))
-    });
+    let deck_shown =
+        Memo::new(move |_| device.get() == Device::Desktop && ctx.deck_shown().is_some());
     // A device lays out at its own size and is scaled down to fit the
     // stage, both ways (#552); Desktop at 1280 px at least (#566). A deck
     // has its own fit (`slide_fit`), not this one as well.
@@ -2740,7 +2805,8 @@ fn PreviewPane(ctx: StudioCtx, strip_docks: Memo<bool>) -> impl IntoView {
             if src.try_get_untracked() == Some(loaded)
                 && ctx.deck.try_with_untracked(Option::is_none) == Some(true)
             {
-                deck_file.try_set(None);
+                ctx.deck_known
+                    .try_set(ctx.active_untracked().map(|p| (p, None)));
             }
         });
     };
@@ -3639,6 +3705,30 @@ mod tests {
         );
         assert!(!restore_due(early, None, Some("deck.html")));
         assert!(!restore_due(early, Some(&on4), None));
+    }
+
+    #[test]
+    fn a_deck_that_loads_again_is_on_the_slide_it_comes_back_on() {
+        let deck = ("deck.html".to_owned(), Some(5));
+        let on4 = ("deck.html".to_owned(), 3);
+        let at = |last, shown| loading(Some(&deck), last, Some(shown));
+        let back = |active| Loading::Deck { active, count: 5 };
+        assert_eq!(at(Some(&on4), "deck.html"), back(3));
+        assert_eq!(at(None, "deck.html"), back(0), "opens on its first");
+        let other = ("b.html".to_owned(), 2);
+        assert_eq!(at(Some(&other), "deck.html"), back(0));
+        // Another file: what it is, only its load says.
+        assert_eq!(at(Some(&on4), "b.html"), Loading::Unknown);
+        assert_eq!(
+            loading(None, Some(&on4), Some("deck.html")),
+            Loading::Unknown
+        );
+        let page = ("deck.html".to_owned(), None);
+        assert_eq!(
+            loading(Some(&page), Some(&on4), Some("deck.html")),
+            Loading::Page,
+            "a page now: no slides"
+        );
     }
 
     #[test]
