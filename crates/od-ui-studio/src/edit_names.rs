@@ -115,15 +115,16 @@ fn parents(
         (true, _) => Some("menu-wrap strip-parents strip-narrow"),
         _ => Some("menu-wrap strip-parents"),
     };
-    let within =
-        (!shown.is_empty()).then(|| view! { <span class="strip-in">{t(T::EditIn)}</span> });
     let shown = shown.into_iter().enumerate().map(|(i, one)| {
-        let class = if i == 0 {
-            "strip-parent"
+        let (word, class) = if i == 0 {
+            ("strip-in", "strip-parent")
         } else {
-            "strip-parent strip-wide"
+            ("strip-in strip-wide", "strip-parent strip-wide")
         };
-        outer(ctx, one, false, class)
+        view! {
+            <span class=word>{t(T::EditIn)}</span>
+            {outer(ctx, one, false, class)}
+        }
     });
     let items = StoredValue::new((hidden, more));
     let list = move || {
@@ -150,7 +151,9 @@ fn parents(
             </button>
             <Show when=move || open.get()>
                 <MenuFocus menu=menu on_close=move || open.set(false)/>
-                <div class="menu up left strip-parents-menu" role="menu" aria-label=t(T::EditOtherBoxes) data-testid="manual-parents-menu" node_ref=menu
+                // WebKit on a Mac gives a button no focus at a press: the menu
+                // takes it, or it goes to the strip and `leaves` closes this.
+                <div class="menu up left strip-parents-menu" role="menu" tabindex="-1" aria-label=t(T::EditOtherBoxes) data-testid="manual-parents-menu" node_ref=menu
                     on:keydown=move |ev| if !ev.alt_key() { menu_keys(&ev, ".menu-item") }>
                     {list()}
                 </div>
@@ -158,7 +161,6 @@ fn parents(
         </div>
     });
     view! {
-        {within}
         {shown.collect_view()}
         {others}
     }

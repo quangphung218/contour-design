@@ -1465,10 +1465,18 @@ Element.prototype.getBoundingClientRect = function () {
     await s.has('font-size: 53px');
     await s.settled();
     await s.slide('font-size', 60);
-    const [track, band] = [await ruler.locator('.ruler-track').boundingBox(), await ruler.locator('.ruler-band').boundingBox()];
-    const marks = await s.marks('font-size');
-    const at = (v) => { const i = marks.findIndex((m) => m >= v); return track.x + track.width * (i - 1 + (v - marks[i - 1]) / (marks[i] - marks[i - 1])) / (marks.length - 1); };
-    assert.ok(Math.abs(band.x - at(53)) < 2, `the band starts at ${band.x}, 53 px is at ${at(53)}, 46 px at ${at(46)}`);
+    // All of it read at once, and until it holds: on CI the band was at the start
+    // of the ruler for a moment, and right in the picture taken next.
+    await until(async () => {
+      const now = await ruler.evaluate((r) => {
+        const [track, band] = ['.ruler-track', '.ruler-band'].map((c) => r.querySelector(c)?.getBoundingClientRect());
+        const marks = [...r.querySelectorAll('.ruler-mark')].map((m) => Number(m.dataset.value));
+        const i = marks.findIndex((m) => m >= 53);
+        const want = track.x + track.width * (i - 1 + (53 - marks[i - 1]) / (marks[i] - marks[i - 1])) / (marks.length - 1);
+        return { from: band?.x, want, track: track.x, size: r.getAttribute('aria-valuenow'), marks: marks.join() };
+      });
+      return Math.abs(now.from - now.want) < 2 || JSON.stringify(now);
+    }, 'the band to start at 53 px', 5000);
   },
 
   /** A style sheet later than the app waits: once it is there, the colours and
@@ -1525,7 +1533,7 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     };
     const first = 'Section: Tea <img src=x onerror="window.top.__bad=1;window.__bad=1"> house';
     await both('#leaf', 'p', 'Paragraph', ['Card: Green', first]);
-    assert.equal(await s.page.locator('.strip-in').innerText(), 'in');
+    assert.deepEqual(await s.page.locator('.strip-in').evaluateAll((l) => l.filter((e) => e.offsetWidth).map((e) => `${e.textContent} ${e.nextElementSibling.title}`)), ['in Card: Green', `in ${first}`]);
     assert.equal(await s.page.locator('.edit-strip img').count(), 0, 'the heading came in as HTML');
     assert.equal(await s.page.evaluate(() => window.__bad), undefined);
     await s.id('manual-parents').click();
@@ -1630,6 +1638,40 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
       assert.equal(await s.frame.locator('.slide.active').getAttribute('id'), 'one', `Alt+${key} moved the deck`);
     }
     assert.ok(!(await s.frame.locator('body').evaluate(() => window.__keys)).some((k) => /Arrow/.test(k)), 'the deck saw the keys');
+  },
+
+  /** The menu of the other boxes, by a mouse: a press on one picks it. WebKit
+   * on a Mac gives a button no focus then, and the menu closed under it. */
+  async parentmenu(s) {
+    const inner = '<div class="card" id="green"><div class="in" id="in"><h3>Green</h3><p id="leaf">Fresh leaf.</p></div></div>';
+    await s.show(LANDING.replace('</style>', '.card{padding:16px;border:1px solid #ccc;width:300px}.in{padding:9px}</style>').replace('</section>\n</body>', `${inner}</section>\n</body>`));
+    await s.edit();
+    for (const [width, height, files] of [[900, 600, true], [900, 600, false], [1360, 860, false]]) {
+      const at = `${width}x${height}${files ? ' beside the files' : ''}`;
+      await s.page.setViewportSize({ width, height });
+      if (!files) await s.wide();
+      await s.pick('#leaf', 'p');
+      await s.id('manual-parents').waitFor();
+      if (files) {
+        // The button lies on the word there: it is read under the pointer too.
+        await s.id('manual-parents').hover();
+        const over = await s.page.locator('.strip-kind .strip-word').evaluate((e) => {
+          const [kind, button] = [getComputedStyle(e.closest('.strip-kind')), e.closest('.strip-name').querySelector('.strip-parents')];
+          return [kind.zIndex, getComputedStyle(button).zIndex, kind.pointerEvents];
+        });
+        assert.deepEqual(over, ['1', 'auto', 'none'], `${at}: the word is under the button`);
+        await s.page.screenshot({ path: `${OUT}edit-parents-hover-${s.page.context().browser().browserType().name()}.png` });
+      }
+      await s.id('manual-parents').click();
+      const item = s.page.locator('[data-testid="manual-other-parent"]:visible').last();
+      const [selector, b] = [await item.getAttribute('data-selector'), await item.boundingBox()];
+      await s.page.mouse.move(b.x + 20, b.y + b.height / 2, { steps: 3 });
+      await s.page.mouse.down();
+      await sleep(90);
+      await s.page.mouse.up();
+      await until(async () => (await s.id('manual-element').getAttribute('data-selector')) === selector || s.id('manual-element').getAttribute('data-selector'), `${at}: ${selector} picked`);
+      assert.equal(await s.id('manual-parents-menu').count(), 0, `${at}: the menu stays`);
+    }
   },
 
   /** The tasks of #696 in as many clicks as it says, with nothing typed or
@@ -1744,6 +1786,44 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
       await s.settled();
       await until(async () => (await now()).others === 2 || now(), 'the page of before');
       assert.equal((await now()).src, 'logo.png');
+    }
+  },
+
+  /** Another picture, then the one of the page again: no change, however the
+   * source writes its name, and its `srcset` stays. */
+  async pictureagain(s) {
+    s.addPictures('ảnh trà.png', 'logo.png', 'mug.png');
+    await s.show(LANDING);
+    await s.wide();
+    await s.edit();
+    let n = 0;
+    for (const [src, path] of [['ảnh trà.png', 'ảnh trà.png'], ['./logo.png', 'logo.png'], ['logo.png?v=1', 'logo.png'], ['logo.png', 'logo.png']]) {
+      const img = `<picture><source srcset="big.webp"><img id="pic" src="${src}" srcset="${encodeURI(src)} 1x, big.png 2x" alt="Tea" width="90" height="60"></picture>`;
+      await s.show(LANDING.replace('Tea house', `Tea house ${n += 1}`).replace('</section>\n</body>', `${img}</section>\n</body>`));
+      const [before, wrote] = [s.file(), s.writes.length];
+      await s.pick('#pic', 'img');
+      const now = () => s.frame.locator('#pic').evaluate((e) => `${e.getAttribute('src')} ${document.querySelectorAll('[srcset]').length}`);
+      const own = s.picture(path);
+      await own.and(s.page.locator('[aria-checked="true"]')).waitFor();
+      await s.picture('mug.png').click();
+      await until(async () => (await s.changes()) === 1 || s.changes(), `${src}: one change`);
+      await until(async () => (await now()) === 'mug.png 0' || now(), `${src}: the other one`);
+      // Under the pointer it shows as the page has it.
+      await own.hover();
+      await until(async () => (await now()) === `${src} 2` || now(), `${src}: the preview of its own`);
+      await s.id('tool-close').hover();
+      await until(async () => (await now()) === 'mug.png 0' || now(), `${src}: the other one again`);
+      await own.click();
+      await until(async () => (await s.changes()) === 0 || s.changes(), `${src}: no change`);
+      await until(async () => (await now()) === `${src} 2` || now(), `${src}: its own again`);
+      assert.ok(await s.id('manual-save').isDisabled(), `${src}: Save`);
+      // A change beside it writes that one alone.
+      await s.id('manual-alt').fill('Green tea');
+      await until(async () => (await s.changes()) === 1 || s.changes(), `${src}: the description`);
+      await s.id('manual-save').click();
+      await until(async () => s.file() === before.replace('alt="Tea"', 'alt="Green tea"') || s.file(), `${src}: the source`);
+      assert.equal(s.writes.length, wrote + 1);
+      await s.settled();
     }
   },
 
@@ -1890,6 +1970,8 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     await s.pick('#pic', 'img');
     await s.id('manual-upload').waitFor();
     assert.equal(await s.id('manual-picture').count(), 0);
+    const starts = await s.page.locator('[data-control="Picture"]').evaluate((c) => [c.querySelector('[data-testid="manual-upload"]'), c.querySelector('.strip-control-name')].map((e) => Math.round(e.getBoundingClientRect().left)));
+    assert.equal(starts[0], starts[1], 'with no picture, "Other" is not at the start');
     s.addPictures('assets/ấm trà số 1 (đen) 50%.png');
     await s.id('manual-picture').waitFor();
     assert.equal(await s.id('manual-picture').getAttribute('tabindex'), '0', 'Tab goes past it');

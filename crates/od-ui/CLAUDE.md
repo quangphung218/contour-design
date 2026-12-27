@@ -246,17 +246,19 @@ those tests' doc comments.
     number. These are texts of the page: they go in as text, never as HTML. A long name is cut; the word of the kind is not,
     and `title` holds all of it. A box outlines from the first move of the pointer over its name, not as it is drawn under
     one that stays. `Manual::below` is the way back for Alt+Down: another pick empties it.
-    - `../od-ui-model/src/names.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("names", "parents", "heads")
+    - `../od-ui-model/src/names.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("names", "parents", "parentmenu", "heads")
 23. A picture chosen is a draft of `src` (#696), and the page shows it by `od:pictures` until Save. That message holds all
     of them: call `StudioCtx::show_pictures` where a draft of `src` changes. After a load, one shows only once the source
     says that its element is still there (`find_pictures`): the path may name another card then. The new picture must be the
     only one of its `<img>`: the bridge and the daemon (`SourceEdit::whole_picture`) take away the `srcset` of it and of
     each `<source>` in its `<picture>`, by attribute. Never remove a `<source>`: the bridge counts the elements of the page.
     The edit names the attributes that go (`DraftBook::edit`), or the element is taken for another one at the next read.
+    The picture that the source has goes back to the `src` as the source writes it (`manual_model::picture_url`), or it
+    counts as a change and takes the `srcset` away.
     The pictures stay in their places while the element is picked (`manual_model::picture_order`), and load only near the view.
     - `../od-ui-model/src/manual_model.rs::a_picture_chosen_is_the_only_one_of_its_element`, `::an_element_is_known_again_without_its_srcset`,
-      `::the_url_of_a_picture_leads_back_to_its_file`, `../od-preview/src/source_patch.rs::a_picture_set_takes_the_place_of_all_the_others`;
-      e2e `e2e/edit.e2e.mjs` ("pictures", "pictureleft", "picturemoved", "picturelist")
+      `::the_url_of_a_picture_leads_back_to_its_file`, `::the_picture_that_the_source_has_keeps_its_url`, `../od-preview/src/source_patch.rs::a_picture_set_takes_the_place_of_all_the_others`;
+      e2e `e2e/edit.e2e.mjs` ("pictures", "pictureagain", "pictureleft", "picturemoved", "picturelist")
 24. A change of the picked card goes to all of `StudioCtx::targets` (#696): the picked one, and with "All" chosen the
     equal cards next to it. A control reads and writes through `targets`, and reads each of them by `Inspected::seen`.
     The page says which cards are equal (`cardsOf` in the bridge). Only a card whose place the source told

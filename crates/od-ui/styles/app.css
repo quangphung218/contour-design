@@ -2186,7 +2186,8 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-kind { flex: 0 1 auto; min-width: min-content; display: grid; grid-template-columns: auto minmax(0, max-content); font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
 .strip-word { flex: none; }
 .strip-own-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.strip-in { flex: none; color: var(--color-text-secondary); font-size: var(--text-sm); }
+/* Near to the name it is of: that has a padding of its own. */
+.strip-in { flex: none; margin-inline: -2px -4px; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .strip-parent { flex: 0 1 auto; display: grid; grid-template-columns: auto minmax(0, max-content); min-width: min-content; height: 24px; padding: 0 var(--space-1); align-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); white-space: nowrap; text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; cursor: pointer; }
 .strip-parent:hover { background: var(--color-fill); color: var(--color-text); }
 .strip-parent:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -1px; }
@@ -2279,6 +2280,8 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 /* The pictures of the project: one row, cut at its end where there are more. */
 .strip-pictures { flex: 1; min-width: 0; display: flex; gap: var(--space-0-5); height: 32px; overflow: auto hidden; scrollbar-width: none; overscroll-behavior: contain; }
 .strip-pictures::-webkit-scrollbar { display: none; }
+/* With no picture in the project, "Other" is at the start. */
+.strip-pictures:not(:has(*)) { display: none; }
 .strip-picture { position: relative; flex: none; box-sizing: border-box; width: 42px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; }
 .strip-picture:hover { background: var(--color-fill); }
 .strip-picture:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
@@ -2365,6 +2368,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-prop-value .input { flex: 1; min-width: 0; height: 28px; padding: 0 var(--space-1-5); font-family: var(--font-mono); font-size: var(--text-xs); }
 .strip-prop-note { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--space-1); }
 /* Beside open files: Save in few words leaves the kind its room. */
+/* Two names and two "in" have no room there in the longest languages. */
+@container preview (max-width: 900px) {
+  .strip-in.strip-wide { display: none; }
+}
 @container preview (max-width: 780px) {
   .strip-save .strip-sized.strip-wide { display: none; }
   .strip-save .strip-sized.strip-narrow { display: inline-grid; }
@@ -2404,7 +2411,8 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-control { padding: 0 var(--space-2); }
   /* The button lies on the word of the kind: there is no room beside it. */
   .strip-name:has(> .strip-parents) { display: grid; justify-content: start; position: relative; }
-  .strip-name:has(> .strip-parents) > .strip-kind { grid-area: 1 / 1; height: 24px; align-items: center; }
+  /* The word is over the button, whose colour comes under it at the pointer. */
+  .strip-name:has(> .strip-parents) > .strip-kind { grid-area: 1 / 1; z-index: 1; height: 24px; align-items: center; pointer-events: none; }
   .strip-name:has(> .strip-parents) .strip-kind > .strip-word { text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; }
   .edit-strip .strip-name > .strip-parents, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { grid-area: 1 / 1; display: block; }
   .strip-name:has(> .strip-parents) > .strip-cards { grid-area: 1 / 2; }
