@@ -308,10 +308,14 @@ Contour downloads it with yt-dlp ([details](features.md#media)).
 
 **Change it yourself.** Press **Edit** in the bar above the preview.
 
-- Click an element to pick it. The panel shows its style, content, attributes,
-  and HTML.
+- Click an element to pick it. A strip under the page shows the controls that
+  fit the element, such as colour, font, and size.
+- Point at a colour or a font to see it on the page before you choose it.
+- For equal cards that stand next to each other, choose **This card** or all
+  of them.
 - Double-click a text to type in it. Press Enter or Esc to save it.
-- Try styles on more than one element, then press **Apply** once.
+- Change more than one element, then press **Save** once.
+- For the attributes and the HTML, press **All properties**.
 
 **You see:** the change in the preview immediately. Contour writes it back
 to the source file.

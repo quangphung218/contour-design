@@ -1,1 +1,0 @@
-- Keep the reason for a refused Undo or Apply in view in a low window (#714).

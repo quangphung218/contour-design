@@ -1,1 +1,0 @@
-- Change one card or all equal cards together, and drag the space above and below a section on the page (#696).

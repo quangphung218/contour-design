@@ -1,1 +1,0 @@
-- Stop counting a saved change as unsaved when the page loads before the answer of Save (#696).

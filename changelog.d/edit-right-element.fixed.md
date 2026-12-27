@@ -1,1 +1,0 @@
-- Write a hand edit only to the element you clicked, also when a script on the page copies, moves, or adds elements (#704).

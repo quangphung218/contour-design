@@ -3,10 +3,67 @@
 All notable changes to Contour are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-`make version V=x.y.z` turns the Unreleased section into a release
+`make version V=x.y.z` turns the files in `changelog.d/` into a release
 ([docs/release.md](docs/release.md)).
 
 ## [Unreleased]
+
+## [0.2.0-beta.97] - 2026-12-27
+
+### Highlights
+
+- **Edit in one strip under the page.** See a colour or font on the page before you choose it, and set sizes on a ruler (#696).
+- **Change equal cards together.** Choose all cards beside each other, and pick a picture of the project (#696).
+- **Hand edits stay.** Undo, Save and new HTML keep the text and styles that you are trying (#704, #718).
+- **Exports hold more of the page.** They wait for late content, and name each file that is missing (#691, #693).
+
+### Added
+
+- Change one card or all equal cards together, and drag the space above and below a section on the page (#696).
+- Name the boxes around an element in Edit, step to them with Alt+Up and Alt+Down, and pick a picture of the project (#696).
+- Choose a text or background colour from the colours of the page, and put one changed control back to how it was (#696).
+- See a colour, font or alignment on the page before you choose it, and set sizes and spaces on a ruler (#696).
+
+### Changed
+
+- Edit a page in one strip under it: four controls for each kind of element, "All properties", and one Save (#696).
+- Say in your language why an MP4 export stopped at a file that is too large, unreadable, or slow to load (#695).
+- Show plain names in your language, such as Text colour, for the 14 style properties in Edit mode (#696).
+
+### Fixed
+
+- Say in your language what to do when an API-key provider fails: no network, a wrong key, no credit left, too many requests (#706).
+- Tell the AI which text you mean when several texts on the page read the same (#707).
+- API-key models: a page saved from Ask and then renamed, moved or deleted is no longer sent again in every turn (#681).
+- Mark an API-key turn as failed, with the cause and Retry, when the answer is empty or the provider refuses it (#689).
+- Say that the provider refused the request when Moonshot blocks its content, not the raw error of an API-key turn (#689).
+- Send the text files that you attach or name to an API-key model, and say which files it did not get (#690).
+- Reach the first and last slide with the slide buttons, thumbnails and Present in decks without Home and End keys (#699).
+- Decks: a comment pin no longer shows for a moment on another slide while the deck loads again.
+- Go to the slide before the last one with Previous slide, in a deck that keeps its own slide number (#708).
+- Keep the reason for a refused Undo or Apply in view in a low window (#714).
+- Keep a style you are trying when you save new HTML, or undo or redo it, in Edit (#718).
+- Keep the texts and images you change in the page when you save HTML typed before that in Edit (#718).
+- Keep the Edit panel where it is scrolled after a change, so that a press on Apply is not lost.
+- Keep Undo, Redo and Delete in view at the end of the Edit panel, so that nothing moves them as you press.
+- Give the keyboard focus back to the upload button of the Edit panel once the image is in.
+- Write a hand edit only to the element you clicked, also when a script on the page copies, moves, or adds elements (#704).
+- Stop counting a saved change as unsaved when the page loads before the answer of Save (#696).
+- Show the colour of the page in the swatches of the Edit panel, for hex colours, names and variables too (#709).
+- Say at the first click that a script changes a text, offer to ask the AI, and keep its style editable (#705).
+- Save the text typed in Edit mode when you leave it at once while the app is busy.
+- Keep the keyboard focus on Undo in the edit panel when the page loads again meanwhile.
+- Undo the text just typed in Edit mode, not the step before it, while the app is busy.
+- Export to PNG, JPEG, WebP and PDF what a page adds after a short timer or on scroll, and say when some can be missing (#691).
+- Export a page although a picture, stylesheet, font, or script is missing, and name the missing files (#693).
+- Say in your language why an HTML, image, PDF, or PowerPoint export stopped (#693).
+- Export a page as an image or a PDF when it leaves by itself, also on a busy computer (#719).
+- Exports leave out a file whose type is wrong for its place, such as JSON in a CSS `url()`; HTML export names it (#677).
+- Show CSS animations, transitions and Web Animations at the right time in every MP4 frame. Before, short ones could be missing from the film.
+- Stop an MP4 export and name the file when a picture is over 50 MiB or cannot be read (#687).
+- Show a file at once when an agent writes it into a new folder on Linux (#696).
+- Say at the first click in Edit mode that a text cannot be edited by hand, and offer to ask the AI (#692).
+- Keep a style you are trying when you press Undo or Redo twice in a row in the edit panel (#688).
 
 ## [0.2.0-beta.96] - 2026-12-24
 
@@ -1925,7 +1982,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.96...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.97...HEAD
+[0.2.0-beta.97]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.96...v0.2.0-beta.97
 [0.2.0-beta.96]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.94...v0.2.0-beta.96
 [0.2.0-beta.94]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.93...v0.2.0-beta.94
 [0.2.0-beta.93]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...v0.2.0-beta.93

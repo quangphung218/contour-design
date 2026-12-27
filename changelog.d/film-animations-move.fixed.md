@@ -1,1 +1,0 @@
-- Show CSS animations, transitions and Web Animations at the right time in every MP4 frame. Before, short ones could be missing from the film.
