@@ -2181,16 +2181,21 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-lines .btn { flex: none; height: 24px; }
 .typed-text { overflow-wrap: anywhere; }
 .strip-head { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: var(--space-1); height: 42px; padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--color-border-subtle); }
-.strip-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-1-5); }
-/* A name is cut, the word of its kind never. */
-.strip-kind { flex: 0 1 auto; min-width: min-content; display: grid; grid-template-columns: auto minmax(0, max-content); font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
-.strip-word { flex: none; }
+/* Where the words of the kind have less than this, those of "All properties"
+   are cut first. */
+.strip-name { flex: 1; min-width: 150px; display: flex; align-items: center; gap: var(--space-1-5); }
+/* It never runs over the buttons beside it, whatever the language: each word in
+   it gives way down to nothing. The names of the boxes around go first, then
+   "in", then the own name, and the word of the kind last: each `flex-shrink` is
+   so far above the next that the next loses no pixel before. */
+.strip-kind { flex: 0 1 auto; min-width: 0; display: flex; font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
+.strip-kind > .strip-word { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.strip-kind > .strip-own-name { flex: 0 1000000 auto; }
 .strip-own-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-/* 4 px between the words, with the padding of the names: two names and two "in"
-   just fit the longest languages in a window of 1360 px. */
-.strip-in { flex: none; margin-inline: -2px -6px; color: var(--color-text-secondary); font-size: var(--text-sm); }
+/* 4 px between the words, with the padding of the names. */
+.strip-in { flex: 0 1000 auto; min-width: 0; overflow: hidden; white-space: nowrap; margin-inline: -2px -6px; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .strip-parent + .strip-in, .strip-parent + .strip-parents { margin-inline-start: -6px; }
-.strip-parent { flex: 0 1 auto; display: grid; grid-template-columns: auto minmax(0, max-content); min-width: min-content; height: 24px; padding: 0 var(--space-1); align-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); white-space: nowrap; text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; cursor: pointer; }
+.strip-parent { flex: 0 1000000 auto; display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; height: 24px; padding: 0 var(--space-1); align-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); white-space: nowrap; text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; cursor: pointer; }
 .strip-parent:hover { background: var(--color-fill); color: var(--color-text); }
 .strip-parent:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -1px; }
 .strip-parents { flex: none; }
@@ -2199,6 +2204,8 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-parents-own { padding: var(--space-1) var(--space-2); color: var(--color-text-secondary); font-size: var(--text-xs); overflow-wrap: anywhere; }
 /* "This card / All 3", right after the name of the kind. */
 .strip-cards { flex: none; }
+.strip-head > .strip-all { flex: 0 1000000 auto; min-width: var(--control-sm); }
+.strip-all > .strip-wide { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .strip-cards > .seg { white-space: nowrap; }
 .strip-by-ai { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .strip-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2369,15 +2376,19 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-prop-value { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .strip-prop-value .input { flex: 1; min-width: 0; height: 28px; padding: 0 var(--space-1-5); font-family: var(--font-mono); font-size: var(--text-xs); }
 .strip-prop-note { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--space-1); }
-/* No room for a second "in" in the longest languages. */
-@container preview (max-width: 900px) {
-  .strip-in.strip-wide { display: none; }
+/* From here on for the looks alone: nothing in the row depends on these widths.
+   Beside "This card / All 3" the second box around is in the menu, or its name
+   would be cut to nothing in the longest languages. */
+@container preview (max-width: 960px) {
+  .strip-name:has(.strip-cards) > .strip-wide { display: none; }
+  .edit-strip .strip-name:has(.strip-cards) > .strip-parents:where(.strip-narrow) { display: inline-flex; }
+  .edit-strip .strip-name:has(.strip-cards) .menu-item.strip-narrow { display: flex; }
 }
-/* Beside open files: Save in few words leaves the kind its room. */
-@container preview (max-width: 780px) {
-  .strip-save .strip-sized.strip-wide { display: none; }
-  .strip-save .strip-sized.strip-narrow { display: inline-grid; }
-  /* So do the cards. The boxes around them are in the menu: the name of the
+@container preview (max-width: 900px) {
+  .strip-name > .strip-wide { display: none; }
+  .edit-strip .strip-name > .strip-parents:where(.strip-narrow) { display: inline-flex; }
+  .edit-strip .strip-name .menu-item.strip-narrow { display: flex; }
+  /* The cards are in few words. The boxes around them are in the menu: the name of the
      card has their room. */
   .strip-cards .strip-wide, .strip-name:has(.strip-cards) > :is(.strip-in, .strip-parent) { display: none; }
   .strip-cards .strip-narrow, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { display: inline-flex; }
@@ -2386,8 +2397,14 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .edit-strip .strip-name:has(.strip-cards) ~ .strip-all .strip-wide { display: none; }
   .edit-strip .strip-name:has(.strip-cards) ~ .strip-all .strip-narrow { display: inline-flex; }
 }
+/* Beside open files: Save in few words leaves the kind its room. */
+@container preview (max-width: 780px) {
+  .strip-save .strip-sized.strip-wide { display: none; }
+  .strip-save .strip-sized.strip-narrow { display: inline-grid; }
+}
 @container preview (max-width: 680px) {
   .edit-strip, .side-fab { --strip-height: 199px; }
+  .strip-name { min-width: 0; }
   .edit-strip .strip-wide { display: none; }
   .edit-strip .strip-narrow { display: inline-flex; }
   .edit-strip .menu-item.strip-narrow { display: flex; }
@@ -2405,6 +2422,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .edit-strip.all .strip-all-panel { height: max(156px, var(--strip-all-height)); border-top: 0; }
   .strip-all-scroll { padding: var(--space-2) var(--space-3); }
 }
+@container preview (max-width: 560px) {
+  .edit-strip .strip-cards .strip-tiny { display: inline; }
+  .edit-strip .strip-cards .strip-narrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 /* Beside the open files in the smallest window: the boxes around are in the menu. */
 @container preview (max-width: 460px) {
   .strip-in, .strip-parent { display: none; }
@@ -2416,12 +2437,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   /* The word is over the button, whose colour comes under it at the pointer. */
   .strip-name:has(> .strip-parents) > .strip-kind { grid-area: 1 / 1; z-index: 1; height: 24px; align-items: center; pointer-events: none; }
   .strip-name:has(> .strip-parents) .strip-kind > .strip-word { text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; }
-  .edit-strip .strip-name > .strip-parents, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { grid-area: 1 / 1; display: block; }
+  .edit-strip .strip-name > .strip-parents, .edit-strip .strip-name:has(.strip-cards) > .strip-parents { grid-area: 1 / 1; display: block; margin: 0; }
   .strip-name:has(> .strip-parents) > .strip-cards { grid-area: 1 / 2; }
-  .edit-strip .strip-cards .strip-tiny { display: inline; }
   .strip-name:has(.strip-cards) { gap: var(--space-1); }
   .strip-cards > .seg { min-width: 0; padding: 0 var(--space-1-5); }
-  .edit-strip .strip-cards .strip-narrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .strip-parents > .icon-btn { width: 100%; }
   .strip-parents > .icon-btn > .ico { visibility: hidden; }
   .edit-strip .strip-parents-own.strip-tiny { display: block; }

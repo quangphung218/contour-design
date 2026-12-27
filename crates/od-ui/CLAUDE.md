@@ -243,10 +243,12 @@ those tests' doc comments.
     - `../od-ui-model/src/ruler.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("rest", "during", "fights", "slow", "rulers",
       "clicks", "spaces", "previewflight", "calm", "still", "fontkeys", "clear", "handle", "latecss"), `e2e/bridge.e2e.mjs` (`runPreview`)
 22. The strip names an element and the boxes around it as the page does (#696): by the first heading in it, its label, or its
-    number. These are texts of the page: they go in as text, never as HTML. A long name is cut; the word of the kind is not,
-    and `title` holds all of it. A box outlines from the first move of the pointer over its name, not as it is drawn under
-    one that stays. `Manual::below` is the way back for Alt+Down: another pick empties it.
-    - `../od-ui-model/src/names.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("names", "parents", "parentmenu", "heads")
+    number. These are texts of the page: they go in as text, never as HTML. `title` holds all of a name that is cut.
+    No button of the header may lie under another one: a press on "All 3" ran Undo. So the names give way to nothing
+    (`flex-shrink` in `.strip-parent`, `.strip-in`, `.strip-own-name`, then the word of the kind). A `@container` width there
+    is for the looks alone. Measure a change of that row at each width, not at two.
+    A box outlines from the first move of the pointer over its name, not as it is drawn under one that stays. `Manual::below` is the way back for Alt+Down: another pick empties it.
+    - `../od-ui-model/src/names.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("names", "parents", "parentmenu", "heads", "headpress")
 23. A picture chosen is a draft of `src` (#696), and the page shows it by `od:pictures` until Save. That message holds all
     of them: call `StudioCtx::show_pictures` where a draft of `src` changes. After a load, one shows only once the source
     says that its element is still there (`find_pictures`): the path may name another card then. The new picture must be the

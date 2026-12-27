@@ -48,7 +48,7 @@
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -1672,6 +1672,16 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
       await until(async () => (await s.id('manual-element').getAttribute('data-selector')) === selector || s.id('manual-element').getAttribute('data-selector'), `${at}: ${selector} picked`);
       assert.equal(await s.id('manual-parents-menu').count(), 0, `${at}: the menu stays`);
     }
+    // By the keyboard, where the first entries of the menu are hidden.
+    await s.pick('#leaf', 'p');
+    await s.id('manual-parents').focus();
+    await s.page.keyboard.press('Enter');
+    const items = s.page.locator('[data-testid="manual-other-parent"]:visible');
+    await until(() => items.first().evaluate((e) => e === document.activeElement || document.activeElement.dataset.testid), 'the focus on the first entry');
+    const to = await items.nth(1 % (await items.count())).getAttribute('data-selector');
+    await s.page.keyboard.press('ArrowDown');
+    await s.page.keyboard.press('Enter');
+    await until(async () => (await s.id('manual-element').getAttribute('data-selector')) === to || s.id('manual-element').getAttribute('data-selector'), `${to} picked by the keyboard`);
   },
 
   /** The tasks of #696 in as many clicks as it says, with nothing typed or
@@ -6163,7 +6173,7 @@ const squeezedNow = () => {
   const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
   const say = (el, what) => out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 30)}" ${what}`);
   const words = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r; };
-  for (const el of document.querySelectorAll('.strip-kind .strip-word, .strip-parent .strip-word, .strip-in, .strip-other-words, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
+  for (const el of document.querySelectorAll('.strip-kind .strip-word, .strip-in, .strip-other-words, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
     if (!shown(el)) continue;
     if (el.matches('.warn')) continue; // its words are for a screen reader where there is no room
     if (el.matches('.strip-mobile') && shown(el.querySelector('.ico'))) continue; // so are these, when its icon shows
@@ -6303,6 +6313,69 @@ async function heads(browser, name) {
   }
   assert.deepEqual(wrong, [], 'not whole');
   await config({ locale: 'en' });
+}
+
+/** No button of the header lies under another one, in any language and at any
+ * width: a press on "All 3" or on the other boxes ran Undo. */
+async function headpress(browser, name) {
+  const all = ['en', ...readdirSync(new URL('../locales/', import.meta.url)).map((f) => f.replace('.txt', ''))];
+  const s = await studio(browser, { width: 1440, height: 860 });
+  s.write('index.html', cardsPage(['padding: 8px', 'padding: 16px', 'padding: 24px'], { inner: (i) => `<h3>Tea ${i + 1}</h3><div style="padding: 9px"><p id="leaf${i}">Fresh leaf.</p></div>` })
+    .replace('<div id="row">', '<section><h2>Menu du jour</h2><div id="row">').replace('</div>\n<section', '</div></section>\n<section'));
+  await s.frame.locator('#leaf1').waitFor();
+  await s.settled();
+  const wrong = [];
+  for (const locale of process.env.OD_EDIT_LOCALES?.split(',') ?? (name === 'webkit' ? ['fr', 'ru', 'vi'] : all)) {
+    await config({ locale });
+    await s.page.reload();
+    await s.frame.locator('#leaf1').waitFor();
+    await s.edit();
+    for (const [what, pick] of [['a card', () => pickCard(s, 1)], ['a text in it', () => s.pick('#leaf1', 'p')]]) {
+      await pick();
+      await s.id('manual-parents').waitFor({ state: 'attached' });
+      if (!s.writes.length) {
+        await s.slide('padding', 20);
+        await s.id('manual-save').click();
+        await s.has('padding: 20px');
+        await s.settled();
+        await until(async () => !(await s.id('manual-undo').isDisabled()), 'Undo');
+      }
+      for (const files of [true, false]) {
+        if ((await s.id('files-panel').isVisible()) !== files) await s.id('show-files').click();
+        await s.id('files-panel').waitFor({ state: files ? 'visible' : 'hidden' });
+        for (let width = 1000; width <= 1440; width += 40) {
+          await s.page.setViewportSize({ width, height: 860 });
+          const under = await s.page.evaluate(async () => {
+            for (let i = 0; i < 2; i += 1) await new Promise((r) => requestAnimationFrame(r));
+            const head = document.querySelector('.strip-head');
+            const shown = [...head.querySelectorAll('button')].filter((b) => b.offsetWidth && getComputedStyle(b).visibility !== 'hidden');
+            const word = head.querySelector('.strip-kind > .strip-word');
+            return [
+              ...shown.map((b) => {
+                const r = b.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                return b.contains(hit) ? '' : `"${b.getAttribute('aria-label') || b.textContent}" is under "${hit?.closest('button')?.getAttribute('aria-label') ?? hit?.className}"`;
+              }),
+              shown.length < 5 ? `${shown.length} buttons` : '',
+              head.scrollWidth > head.clientWidth ? 'the row is too wide' : '',
+              word.scrollWidth > word.clientWidth ? `"${word.textContent}" is cut` : '',
+            ].filter(Boolean);
+          });
+          wrong.push(...under.map((u) => `${name} ${locale} ${width}${files ? ' beside the files' : ''}, ${what}: ${u}`));
+        }
+        if (['fr', 'vi'].includes(locale) && !files) {
+          for (const width of [1200, 1280, 1360]) {
+            await s.page.setViewportSize({ width, height: 860 });
+            await s.page.screenshot({ path: `${OUT}edit-headpress-${name}-${locale}-${width}-${what === 'a card' ? 'card' : 'text'}.png` });
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(s.errors, [], 'page errors');
+  await s.context.close();
+  await config({ locale: 'en' });
+  assert.deepEqual(wrong, [], 'a press lands on another button');
 }
 
 /** The panel at the default and the smallest window, in both languages. */
@@ -6817,7 +6890,7 @@ async function cardlooks(browser, name) {
 
 /** The cases that open their own studio, one engine after the other. The two
  * longest, `looks` and `cardlooks`, are in different halves (OD_E2E_PART). */
-const ALONE = { small, strip, counted, cardlooks, looks, made, heads };
+const ALONE = { small, strip, counted, cardlooks, looks, made, heads, headpress };
 /** `OD_EDIT_ONLY`: the cases to run, by name; none asked for, all of them. */
 const only = ONLY?.split(',').map((n) => n.trim()).filter(Boolean) ?? [];
 const [part, parts] = (process.env.OD_E2E_PART || '1/1').split('/').map(Number);
