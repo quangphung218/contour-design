@@ -6320,7 +6320,7 @@ async function heads(browser, name) {
 async function headpress(browser, name) {
   const all = ['en', ...readdirSync(new URL('../locales/', import.meta.url)).map((f) => f.replace('.txt', ''))];
   const s = await studio(browser, { width: 1440, height: 860 });
-  s.write('index.html', cardsPage(['padding: 8px', 'padding: 16px', 'padding: 24px'], { inner: (i) => `<h3>Tea ${i + 1}</h3><div style="padding: 9px"><p id="leaf${i}">Fresh leaf.</p></div>` })
+  s.write('index.html', cardsPage(['padding: 8px', 'padding: 16px', 'padding: 24px'], { inner: (i) => `<h3>Tea ${i + 1}${i === 1 ? ' for a slow weekend with old friends' : ''}</h3><div style="padding: 9px"><p id="leaf${i}">Fresh leaf.</p></div>` })
     .replace('<div id="row">', '<section><h2>Menu du jour</h2><div id="row">').replace('</div>\n<section', '</div></section>\n<section'));
   await s.frame.locator('#leaf1').waitFor();
   await s.settled();
@@ -6345,7 +6345,7 @@ async function headpress(browser, name) {
         await s.id('files-panel').waitFor({ state: files ? 'visible' : 'hidden' });
         for (let width = 1000; width <= 1440; width += 40) {
           await s.page.setViewportSize({ width, height: 860 });
-          const under = await s.page.evaluate(async () => {
+          const read = () => s.page.evaluate(async () => {
             for (let i = 0; i < 2; i += 1) await new Promise((r) => requestAnimationFrame(r));
             const head = document.querySelector('.strip-head');
             const shown = [...head.querySelectorAll('button')].filter((b) => b.offsetWidth && getComputedStyle(b).visibility !== 'hidden');
@@ -6359,8 +6359,15 @@ async function headpress(browser, name) {
               shown.length < 5 ? `${shown.length} buttons` : '',
               head.scrollWidth > head.clientWidth ? 'the row is too wide' : '',
               word.scrollWidth > word.clientWidth ? `"${word.textContent}" is cut` : '',
+              ...[...head.querySelectorAll('.strip-parent')].filter((b) => b.offsetWidth && b.offsetWidth < 44 && b.scrollWidth > b.clientWidth).map((b) => `"${b.textContent}" has ${b.offsetWidth} px`),
             ].filter(Boolean);
           });
+          // On a busy machine the panes take their new width some frames later.
+          let under = await read();
+          for (let i = 0; under.length && i < 10; i += 1) {
+            await s.page.waitForTimeout(100);
+            under = await read();
+          }
           wrong.push(...under.map((u) => `${name} ${locale} ${width}${files ? ' beside the files' : ''}, ${what}: ${u}`));
         }
         if (['fr', 'vi'].includes(locale) && !files) {
@@ -6693,7 +6700,18 @@ Object.assign(CASES, {
     await until(async () => s.file().replace('\n\n', '\n') === gone.replaceAll('<div class="card">', '<div class="card" style="padding: 20px">') || s.file(), 'written to the two');
     await s.settled();
     await pickCard(s, 0, 2);
+    // The page is read once more when the pointer has left it. After the card
+    // is gone, that read alone takes "All" away, and nothing is left to say.
+    const rested = s.page.evaluate(() => new Promise((done) => {
+      const hear = (e) => {
+        if (e.data?.type !== 'od:inspect-result' || !e.data.rest) return;
+        removeEventListener('message', hear, true);
+        done();
+      };
+      addEventListener('message', hear, true);
+    }));
     await allCards(s, 2);
+    await rested;
     // By a script, with no load: said at the next change.
     await s.frame.locator('body').evaluate(() => document.querySelectorAll('.card')[1].remove());
     await s.slide('padding', 24);
