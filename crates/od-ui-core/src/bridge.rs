@@ -42,6 +42,18 @@ pub fn main_frame_height() -> Option<f64> {
     frame(MAIN_FRAME).map(|f| f64::from(f.client_height()))
 }
 
+/// Where the live preview frame is in the window.
+pub fn main_rect() -> Option<web_sys::DomRect> {
+    frame(MAIN_FRAME).map(|f| f.get_bounding_client_rect())
+}
+
+/// How large the zoom shows a pixel of the live preview frame.
+pub fn main_scale() -> Option<f64> {
+    let f = frame(MAIN_FRAME)?;
+    let width = f64::from(f.offset_width());
+    (width > 0.0).then(|| f.get_bounding_client_rect().width() / width)
+}
+
 pub fn post_main(msg: &serde_json::Value) {
     if let Some(f) = frame(MAIN_FRAME) {
         post(&f, msg);

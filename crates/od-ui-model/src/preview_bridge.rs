@@ -119,6 +119,12 @@ pub struct Inspected {
     pub mobile: Vec<String>,
     #[serde(default)]
     pub facts: Facts,
+    /// What the page calls it.
+    #[serde(default)]
+    pub name: PageName,
+    /// The boxes around it, the nearest first.
+    #[serde(default)]
+    pub around: Vec<Parent>,
     /// Which one it is, when others on the page read the same.
     #[serde(default)]
     pub alike: Option<Alike>,
@@ -126,6 +132,167 @@ pub struct Inspected {
     /// nothing else that the user did.
     #[serde(default)]
     pub rest: bool,
+    /// Read with the pointer out of the page and no colour on its way to
+    /// another: no `:hover` in it.
+    #[serde(default)]
+    pub calm: bool,
+    /// The equal cards that stand next to each other (#696), this one among
+    /// them, in page order. Empty for one alone.
+    #[serde(default)]
+    pub cards: Vec<Card>,
+}
+
+/// What the page shows of one of several equal cards: as in [`Inspected`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Card {
+    #[serde(flatten)]
+    pub el: ElementName,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub styles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub exact: BTreeMap<String, String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub before: BTreeMap<String, String>,
+    #[serde(default)]
+    pub kept: Vec<String>,
+}
+
+/// What the page shows of an element: the one picked, or a card beside it.
+#[derive(Debug, Clone, Copy)]
+pub struct Seen<'a> {
+    pub el: &'a ElementName,
+    pub tag: &'a str,
+    pub text: &'a str,
+    pub styles: &'a BTreeMap<String, String>,
+    pub exact: &'a BTreeMap<String, String>,
+    pub image: Option<&'a String>,
+    pub overrides: &'a BTreeMap<String, String>,
+    pub before: &'a BTreeMap<String, String>,
+    pub kept: &'a [String],
+}
+
+impl Inspected {
+    /// What the page shows of `el`, if that is the element inspected or one of
+    /// its cards.
+    #[must_use]
+    pub fn seen(&self, el: &ElementName) -> Option<Seen<'_>> {
+        if self.missing {
+            return None;
+        }
+        if self.el == *el {
+            return Some(Seen {
+                el: &self.el,
+                tag: &self.tag,
+                text: &self.text,
+                styles: &self.styles,
+                exact: &self.exact,
+                image: self.image.as_ref(),
+                overrides: &self.overrides,
+                before: &self.before,
+                kept: &self.kept,
+            });
+        }
+        let card = self.cards.iter().find(|c| c.el == *el)?;
+        Some(Seen {
+            el: &card.el,
+            tag: &card.tag,
+            text: &card.text,
+            styles: &card.styles,
+            exact: &card.exact,
+            image: card.image.as_ref(),
+            overrides: &card.overrides,
+            before: &card.before,
+            kept: &card.kept,
+        })
+    }
+}
+
+/// The handle of the space above or below a section is dragged
+/// (`od:space-drag`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SpaceDrag {
+    /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub el: ElementName,
+    /// `top` or `bottom`.
+    pub side: String,
+    /// `move`, `end` or `cancel`.
+    pub state: String,
+    /// Where the pointer is, as a size in pixels.
+    #[serde(default)]
+    pub value: f64,
+    /// With Shift: by one pixel each.
+    #[serde(default)]
+    pub fine: bool,
+}
+
+/// Where an element is in the window of the frame (`od:place`), in its pixels.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Place {
+    /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub el: ElementName,
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Place {
+    /// How far up the frame goes, in its pixels, so that this is above `menu`
+    /// (left, top, right, bottom), which is over the frame. As far as its own
+    /// top stays in view; 0 where the two do not meet.
+    #[must_use]
+    pub fn above(&self, menu: [f64; 4]) -> f64 {
+        const GAP: f64 = 8.0;
+        let [left, top, right, bottom] = menu;
+        let apart = self.right <= left
+            || self.left >= right
+            || self.bottom + GAP <= top
+            || self.top >= bottom;
+        if apart {
+            return 0.0;
+        }
+        (self.bottom + GAP - top).min(self.top - GAP).max(0.0)
+    }
+}
+
+/// What the page itself calls an element (#696): text of the page, to be shown
+/// as text only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PageName {
+    /// The first heading in it.
+    pub heading: String,
+    /// Its `data-od-label`, else its `aria-label`.
+    pub label: String,
+    /// Which one it is among those like it, from 1.
+    pub number: u32,
+}
+
+/// A box around the element picked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Parent {
+    #[serde(flatten)]
+    pub el: ElementName,
+    pub tag: String,
+    pub facts: Facts,
+    pub name: PageName,
+    /// As large as the element right in it.
+    pub same: bool,
 }
 
 /// The contrast of a text (WCAG), and the least that its size needs.
@@ -143,6 +310,9 @@ pub struct PageColors {
     pub key: Option<String>,
     #[serde(flatten)]
     pub el: ElementName,
+    /// A style sheet is on its way: told once more when it came.
+    #[serde(default)]
+    pub early: bool,
     #[serde(default)]
     pub vars: Vec<ColorVar>,
     /// Those painted.
@@ -182,6 +352,9 @@ pub struct PageSizes {
     pub key: Option<String>,
     #[serde(flatten)]
     pub el: ElementName,
+    /// As in [`PageColors`].
+    #[serde(default)]
+    pub early: bool,
     #[serde(default)]
     pub deck: bool,
     /// By property.
@@ -259,6 +432,10 @@ pub struct Override {
     /// The page did not say yet whether it keeps its own value.
     #[serde(skip)]
     pub asked: bool,
+    /// The number of the change that set it on several cards at once; 0 for
+    /// one element alone.
+    #[serde(skip)]
+    pub together: u32,
 }
 
 /// An unsaved override `od:inspect-replay` could not put back: its element
@@ -465,11 +642,15 @@ pub enum BridgeMsg {
     #[serde(rename = "od:located")]
     Located { items: Vec<Located> },
     #[serde(rename = "od:inspect-result")]
-    InspectResult(Inspected),
+    InspectResult(Box<Inspected>),
     #[serde(rename = "od:page-colors")]
     PageColors(PageColors),
     #[serde(rename = "od:page-sizes")]
     PageSizes(PageSizes),
+    #[serde(rename = "od:place")]
+    Place(Place),
+    #[serde(rename = "od:space-drag")]
+    SpaceDrag(SpaceDrag),
     #[serde(rename = "od:inspect-overrides")]
     InspectOverrides {
         #[serde(default)]
@@ -518,6 +699,10 @@ pub enum BridgeMsg {
     /// Esc in the page in edit mode, with no text being typed.
     #[serde(rename = "od:edit-esc")]
     EditEsc,
+    /// Alt+Up or Alt+Down in the page in edit mode: to the box around the
+    /// element picked, or back.
+    #[serde(rename = "od:edit-step")]
+    EditStep { up: bool },
     #[serde(rename = "od:tweaks")]
     Tweaks {
         #[serde(default)]
@@ -696,6 +881,34 @@ pub fn page_colors_request(el: &ElementName) -> Value {
     about(el, json!({ "type": "od:page-colors-request" }))
 }
 
+/// Host → bridge: the pictures chosen and not saved, all of them, by the `src`
+/// that each `<img>` will have. The page shows these; one no longer in the list
+/// goes back to what it was.
+#[must_use]
+pub fn pictures(items: &[(ElementName, String)]) -> Value {
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(el, src)| about(el, json!({ "src": src })))
+        .collect();
+    json!({ "type": "od:pictures", "items": items })
+}
+
+/// Host → bridge: outline `el` as the pointer on it does; None: no more.
+#[must_use]
+pub fn outline(el: Option<&ElementName>) -> Value {
+    let msg = json!({ "type": "od:outline" });
+    match el {
+        Some(el) => about(el, msg),
+        None => msg,
+    }
+}
+
+/// Host → bridge: tell where `el` is in the window (`od:place`).
+#[must_use]
+pub fn place_request(el: &ElementName) -> Value {
+    about(el, json!({ "type": "od:place-request" }))
+}
+
 /// Host → bridge: [`inspect`], with the element missing unless it holds
 /// Find's match `text` (#563).
 #[must_use]
@@ -712,15 +925,73 @@ pub fn inspect_set(el: &ElementName, prop: &str, value: &str) -> Value {
     )
 }
 
+/// Host → bridge: [`inspect_set`] of several styles in one step, also on other
+/// elements than `el`, the one inspected and answered for.
+#[must_use]
+pub fn inspect_set_many(el: &ElementName, items: &[(ElementName, &str, String)]) -> Value {
+    let items = items
+        .iter()
+        .map(|(el, prop, value)| about(el, json!({ "prop": prop, "value": value })));
+    let items: Vec<Value> = items.collect();
+    about(el, json!({ "type": "od:inspect-set", "items": items }))
+}
+
+/// Host → bridge: [`inspect_reset`] of several, as in [`inspect_set_many`].
+#[must_use]
+pub fn inspect_reset_many(el: &ElementName, items: &[(ElementName, &str)]) -> Value {
+    let items = items
+        .iter()
+        .map(|(el, prop)| about(el, json!({ "prop": prop })));
+    let items: Vec<Value> = items.collect();
+    about(el, json!({ "type": "od:inspect-reset", "items": items }))
+}
+
 /// Host → bridge: show `styles` on `el` until [`preview_clear`], or until the
 /// host asks for anything else of the page. No change, and not answered.
+/// `also`: other elements in the same moment, each with styles of its own.
 #[must_use]
-pub fn preview_set(el: &ElementName, styles: &[(&str, String)]) -> Value {
-    let styles: Vec<Value> = styles
+pub fn preview_set(
+    el: &ElementName,
+    styles: &[(&str, String)],
+    also: &[(ElementName, Vec<(&'static str, String)>)],
+) -> Value {
+    let list = |styles: &[(&str, String)]| -> Vec<Value> {
+        styles
+            .iter()
+            .map(|(prop, value)| json!({ "prop": prop, "value": value }))
+            .collect()
+    };
+    let also: Vec<Value> = also
         .iter()
-        .map(|(prop, value)| json!({ "prop": prop, "value": value }))
+        .map(|(el, styles)| about(el, json!({ "styles": list(styles) })))
         .collect();
-    about(el, json!({ "type": "od:preview-set", "styles": styles }))
+    about(
+        el,
+        json!({ "type": "od:preview-set", "styles": list(styles), "also": also }),
+    )
+}
+
+/// Host → bridge: `others` change together with the element picked; none for
+/// that one alone.
+#[must_use]
+pub fn mark_cards(others: &[ElementName]) -> Value {
+    json!({ "type": "od:mark-cards", "items": others })
+}
+
+/// Host → bridge: draw the space above and below `el`, each with its word and
+/// a handle to drag (`od:space-drag`). `scale`: the size the frame is shown at.
+#[must_use]
+pub fn spaces(el: &ElementName, above: &str, below: &str, scale: f64) -> Value {
+    about(
+        el,
+        json!({ "type": "od:spaces", "above": above, "below": below, "scale": scale }),
+    )
+}
+
+/// Host → bridge: [`spaces`] of no element.
+#[must_use]
+pub fn no_spaces() -> Value {
+    json!({ "type": "od:spaces" })
 }
 
 /// Host → bridge: the page as it was before [`preview_set`].
@@ -838,6 +1109,53 @@ pub struct DeckState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three equal cards, the second one picked (#696).
+    #[test]
+    fn a_card_beside_the_picked_one_is_seen() {
+        let msg = r##"{"type":"od:inspect-result","key":"k","selector":"b","element":"b","tag":"div",
+            "styles":{"padding":"8px"},"cards":[
+            {"selector":"a","element":"a","tag":"div","text":"Tea","styles":{"padding":"4px"},"exact":{"color":"#111111"},
+             "image":null,"overrides":{"padding":"4px"},"before":{"padding":"2px"},"kept":["padding"]},
+            {"selector":"b","element":"b","tag":"div"}]}"##;
+        let Some(BridgeMsg::InspectResult(mut i)) = BridgeMsg::decode(msg) else {
+            panic!("not decoded");
+        };
+        let [a, b, c] = ["a", "b", "c"].map(ElementName::of_source);
+        let seen = i.seen(&a).unwrap();
+        assert_eq!((seen.text, seen.before["padding"].as_str()), ("Tea", "2px"));
+        assert_eq!(seen.kept, ["padding"]);
+        // The picked one by its own answer.
+        assert_eq!(i.seen(&b).unwrap().styles["padding"], "8px");
+        assert!(i.seen(&c).is_none());
+        i.missing = true;
+        assert!(i.seen(&a).is_none());
+    }
+
+    #[test]
+    fn several_styles_go_in_one_message_about_the_picked_element() {
+        let [a, b] = ["a", "b"].map(ElementName::of_source);
+        let set = inspect_set_many(
+            &a,
+            &[
+                (a.clone(), "padding", "4px".into()),
+                (b.clone(), "padding", "4px".into()),
+            ],
+        );
+        assert_eq!(
+            (&set["type"], &set["selector"]),
+            (&json!("od:inspect-set"), &json!("a"))
+        );
+        assert_eq!(set["items"][1]["selector"], "b");
+        assert_eq!(set["items"][1]["value"], "4px");
+        let back = inspect_reset_many(&a, &[(b.clone(), "padding")]);
+        assert_eq!(
+            (&back["selector"], &back["items"][0]["selector"]),
+            (&json!("a"), &json!("b"))
+        );
+        let show = preview_set(&a, &[], &[(b, vec![("color", "red".into())])]);
+        assert_eq!(show["also"][0]["styles"][0]["value"], "red");
+    }
 
     #[test]
     fn decodes_bridge_messages() {

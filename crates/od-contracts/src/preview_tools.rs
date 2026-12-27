@@ -217,6 +217,10 @@ pub struct SourceEdit {
     /// cannot change (edits and comments find elements by it).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attributes: BTreeMap<String, Option<String>>,
+    /// The `src` set is the only picture of the `<img>` from then on: its
+    /// `srcset`, and those of the `<picture>` around it, would show another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_picture: bool,
     /// Replacement HTML for the whole element, with exactly one root
     /// element (manual edit's Html tab). Alone in its edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]

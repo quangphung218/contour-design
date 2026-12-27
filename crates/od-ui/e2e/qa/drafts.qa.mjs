@@ -1173,8 +1173,8 @@ test('DL-53', 'Back from the back-forward cache: a Manual edit image not applied
   await fileRow(page, 'img.html').click();
   await img.waitFor();
   assert.equal(await panel.getByTestId('manual-alt').inputValue(), 'Typed alt', 'the alt typed stays');
-  await until(async () => (await panel.getByTestId('manual-src').inputValue()) === 'x.png', 'the src back to the page\'s own', 4000).catch(async () => {
-    assert.fail(`the src points to the image deleted: ${await panel.getByTestId('manual-src').inputValue()}`);
+  await until(async () => (await panel.getByTestId('manual-pictures').getAttribute('data-src')) === 'x.png', 'the src back to the page\'s own', 4000).catch(async () => {
+    assert.fail(`the src points to the image deleted: ${await panel.getByTestId('manual-pictures').getAttribute('data-src')}`);
   });
   // Applied now: the page keeps its own image, nothing fails.
   await saveEdit(panel);

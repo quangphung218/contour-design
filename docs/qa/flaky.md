@@ -18,3 +18,6 @@ gh run view <run-id> --log | sed -n 's/.*flaky-row: //p' >> docs/qa/flaky.md
 
 | Scenario | Date (UTC) | Run |
 |---|---|---|
+| chat.e2e.mjs | 2026-12-26 | https://github.com/quangphung218/contour-design/actions/runs/52019662494 |
+| edit.e2e.mjs | 2026-12-26 | https://github.com/quangphung218/contour-design/actions/runs/52019662494 |
+| chat.e2e.mjs | 2026-12-27 | https://github.com/quangphung218/contour-design/actions/runs/52053787313 |

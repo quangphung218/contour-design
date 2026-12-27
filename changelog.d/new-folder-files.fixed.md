@@ -1,0 +1,1 @@
+- Show a file at once when an agent writes it into a new folder on Linux (#696).

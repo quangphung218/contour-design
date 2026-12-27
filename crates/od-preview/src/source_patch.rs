@@ -204,7 +204,65 @@ fn apply_edit(html: &str, edit: &SourceEdit) -> Result<String, PatchError> {
         }
         return Ok(out);
     }
-    rewrite(html, &target.selector, edit, target.chunks > 0)
+    let out = rewrite(html, &target.selector, edit, target.chunks > 0)?;
+    if edit.whole_picture && target.tag == "img" {
+        return one_picture(&out, &target.selector);
+    }
+    Ok(out)
+}
+
+/// `html` with nothing beside the `src` of the `<img>` at `selector` that names
+/// a picture for it: a browser takes one of the `srcset` first, and before it
+/// one of the `<source>`s that stand before it in its `<picture>`.
+fn one_picture(html: &str, selector: &str) -> Result<String, PatchError> {
+    let (img, _) = start_tag(html, selector)?;
+    let sources = RefCell::new(Vec::new());
+    let found = RefCell::new(vec![img]);
+    let at = |el: &Element<'_, '_>| el.source_location().bytes().start;
+    let on = |css: &str, handlers| Ok::<_, PatchError>((Cow::Owned(parse(css)?), handlers));
+    let settings = Settings::new()
+        .append_element_content_handler(on(
+            "picture",
+            ElementContentHandlers::default().element(|_: &mut Element<'_, '_>| {
+                sources.borrow_mut().clear();
+                Ok(())
+            }),
+        )?)
+        .append_element_content_handler(on(
+            "picture source",
+            ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
+                sources.borrow_mut().push(at(el));
+                Ok(())
+            }),
+        )?)
+        .append_element_content_handler(on(
+            "picture img",
+            ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
+                if at(el) == img {
+                    found.borrow_mut().extend(sources.borrow().iter());
+                }
+                Ok(())
+            }),
+        )?);
+    let mut reader = HtmlRewriter::new(settings, |_: &[u8]| {});
+    reader.write(html.as_bytes())?;
+    reader.end()?;
+    let found = found.borrow();
+    let mut out = Vec::with_capacity(html.len());
+    let settings = Settings::new().append_element_content_handler(on(
+        "img, source",
+        ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
+            if found.contains(&at(el)) {
+                el.remove_attribute("srcset");
+                el.remove_attribute("sizes");
+            }
+            Ok(())
+        }),
+    )?);
+    let mut rewriter = HtmlRewriter::new(settings, |c: &[u8]| out.extend_from_slice(c));
+    rewriter.write(html.as_bytes())?;
+    rewriter.end()?;
+    String::from_utf8(out).map_err(|e| PatchError::Rewrite(e.to_string()))
 }
 
 /// `found`, a text of the source, is the `expected` one. The page sends only
@@ -2144,6 +2202,46 @@ mod tests {
             attributes: style(pairs),
             ..SourceEdit::default()
         }
+    }
+
+    /// The picture set is the one that shows: no other is named for it.
+    #[test]
+    fn a_picture_set_takes_the_place_of_all_the_others() {
+        let html = concat!(
+            "<picture><source srcset=\"other.webp\"><img src=\"o.png\" srcset=\"o2.png 2x\"></picture>",
+            "<picture><source media=\"(min-width: 9px)\" srcset=\"a.webp\" sizes=\"9px\"><source srcset=\"a.avif\">",
+            "<img data-od-id=\"a\" src=\"a.png\" srcset=\"a2.png 2x\" sizes=\"9px\"></picture>",
+            "<img src=\"b.png\" srcset=\"b2.png 2x\">",
+        );
+        let edit = |selector: &str, whole| SourceEdit {
+            selector: selector.into(),
+            attributes: style(&[("src", Some("new.png"))]),
+            whole_picture: whole,
+            ..SourceEdit::default()
+        };
+        let named = "[data-od-id=\"a\"]";
+        let out = apply_edits(html, &[edit(named, true)]).unwrap();
+        assert_eq!(
+            out,
+            html.replace(" srcset=\"a.webp\" sizes=\"9px\"", "")
+                .replace(" srcset=\"a.avif\"", "")
+                .replace(
+                    "src=\"a.png\" srcset=\"a2.png 2x\" sizes=\"9px\"",
+                    "src=\"new.png\""
+                )
+        );
+        // Typed in the attributes, the others are the user's.
+        let out = apply_edits(html, &[edit(named, false)]).unwrap();
+        assert_eq!(out, html.replace("a.png", "new.png"));
+        // In no `<picture>`, after two of them.
+        let page = format!("<html><body>{html}</body></html>");
+        let mut alone = edit("html > body:nth-of-type(1) > img:nth-of-type(1)", true);
+        alone.expect_place = Some(place(&page, &locate(&page, &alone.selector).unwrap()).unwrap());
+        let out = apply_edits(&page, &[alone]).unwrap();
+        assert_eq!(
+            out,
+            page.replace("src=\"b.png\" srcset=\"b2.png 2x\"", "src=\"new.png\"")
+        );
     }
 
     #[test]

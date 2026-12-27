@@ -748,6 +748,7 @@ pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
     let open_pin = RwSignal::new(None::<String>);
     // A memo: what a load turns out to be (`deck_known`) runs this again
     // with the same pins, and the effect below would post for nothing.
+    // Each with its number: a comment gone from another slide changes it.
     let pins = Memo::new(move |_| {
         let file = ctx.active();
         // Not `deck.active`: a reload of the deck goes through slide 0.
@@ -758,7 +759,7 @@ pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
                 .filter(|c| Some(&c.file_path) == file.as_ref())
                 .filter(|c| matches!(c.status, CommentStatus::Open | CommentStatus::Attached))
                 .filter(|c| c.slide_index.is_none() || !unknown && on_slide(c.slide_index, slide))
-                .cloned()
+                .map(|c| (crate::comment_board::number(list, c), c.clone()))
                 .collect::<Vec<_>>()
         })
     });
@@ -784,7 +785,7 @@ pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
         bridge::post_main(&pb::locate(
             shown
                 .iter()
-                .map(|c| (c.id.as_str(), c.selector.as_str()))
+                .map(|(_, c)| (c.id.as_str(), c.selector.as_str()))
                 .chain(draft.iter().map(|(id, sel)| (id.as_str(), sel.as_str()))),
         ));
     });
@@ -826,8 +827,7 @@ pub fn CommentLayer(ctx: StudioCtx) -> impl IntoView {
                 let rects = ctx.pin_rects.get();
                 pins.get()
                     .into_iter()
-                    .filter_map(|c| {
-                        let number = ctx.comments.with_untracked(|l| crate::comment_board::number(l, &c));
+                    .filter_map(|(number, c)| {
                         let id = c.id.clone();
                         let id_open = c.id.clone();
                         let attached = c.status == CommentStatus::Attached;

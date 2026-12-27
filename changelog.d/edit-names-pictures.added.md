@@ -1,0 +1,1 @@
+- Name the boxes around an element in Edit, step to them with Alt+Up and Alt+Down, and pick a picture of the project (#696).
