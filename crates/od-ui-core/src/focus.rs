@@ -10,6 +10,17 @@ use wasm_bindgen::JsCast;
 /// The first enabled item of a menu or popover.
 pub const FIRST_ITEM: &str = "[role^=menuitem]:not(:disabled), button:not(:disabled), input:not([type=hidden]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])";
 
+/// The first item of `menu` ([`FIRST_ITEM`]) that the layout shows: one that
+/// it hides (a narrow pane's extra, #566) takes no focus.
+#[must_use]
+pub fn first_item(menu: &web_sys::Element) -> Option<web_sys::Element> {
+    let all = menu.query_selector_all(FIRST_ITEM).ok()?;
+    (0..all.length())
+        .filter_map(|i| all.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+        .find(|e| e.offset_parent().is_some())
+        .map(Into::into)
+}
+
 /// Call in the component that renders `node` while the menu or panel is
 /// open. Once `node` mounts, focus moves to what `target` picks from it
 /// (`None` focuses `node`, which then needs `tabindex="-1"`). When the

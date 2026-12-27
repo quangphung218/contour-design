@@ -40,10 +40,7 @@ fn open_menu(node: NodeRef<leptos::html::Div>, on_close: Callback<()>, scrim: bo
             .and_then(|s| web_sys::Element::from(s).parent_element())
     });
     fn first(menu: Option<web_sys::Element>) -> Option<web_sys::Element> {
-        menu?
-            .query_selector(super::focus::FIRST_ITEM)
-            .ok()
-            .flatten()
+        super::focus::first_item(&menu?)
     }
     if scrim {
         super::focus::focus_while_open(node, |s| first(s.next_element_sibling()));
