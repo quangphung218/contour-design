@@ -4263,26 +4263,28 @@
     return false;
   }
 
+  // Sets the attribute `name` of `el`, and notes it in `done`.
+  function putAttribute(done, el, name, value) {
+    done.push({ el: el, name: name, was: el.getAttribute(name), now: value });
+    touch(el, name, function () {
+      if (value === null) el.removeAttribute(name);
+      else el.setAttribute(name, value);
+    });
+  }
+
   // Shows the picture `src` in the `<img>` `el`, and none of those that a
   // browser takes before it: of its `srcset`, and of the `<source>`s before it
   // in its `<picture>`. What it changed, for `hidePicture`.
   function showPicture(el, src) {
     var done = [];
-    var put = function (one, name, value) {
-      done.push({ el: one, name: name, was: one.getAttribute(name), now: value });
-      touch(one, name, function () {
-        if (value === null) one.removeAttribute(name);
-        else one.setAttribute(name, value);
-      });
-    };
     var drop = function (one) {
-      ['srcset', 'sizes'].forEach(function (name) { if (one.hasAttribute(name)) put(one, name, null); });
+      ['srcset', 'sizes'].forEach(function (name) { if (one.hasAttribute(name)) putAttribute(done, one, name, null); });
     };
     if (el.parentElement && el.parentElement.localName === 'picture') {
       for (var o = el.previousElementSibling; o; o = o.previousElementSibling) if (o.localName === 'source') drop(o);
     }
     drop(el);
-    put(el, 'src', src);
+    putAttribute(done, el, 'src', src);
     return done;
   }
 
@@ -4316,6 +4318,17 @@
     redrawOutlines();
   }
 
+  // The picture `src` where another one is chosen in its place: as the page has
+  // it, with its `srcset`. Null when `src` is not that one.
+  function showOwnPicture(el, src) {
+    var held = Object.keys(pictures).map(function (key) { return pictures[key]; }).filter(function (p) { return p.el === el; })[0];
+    var own = held && held.done.some(function (d) { return d.name === 'src' && d.was === src; });
+    if (!own) return null;
+    var done = [];
+    held.done.forEach(function (d) { putAttribute(done, d.el, d.name, d.was); });
+    return done;
+  }
+
   function previewPicture(el, selector, src) {
     clearPreview();
     if (el.localName !== 'img') return;
@@ -4323,7 +4336,7 @@
       parts: [], el: el, selector: selector, prop: 'src', top: el.getBoundingClientRect().top,
       x: window.scrollX, y: window.scrollY, scrolled: window.scrollY, picture: null
     };
-    p.picture = showPicture(el, src);
+    p.picture = showOwnPicture(el, src) || showPicture(el, src);
     // Its size is known once it is here.
     p.placed = function () {
       if (preview !== p) return;

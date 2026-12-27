@@ -78,6 +78,23 @@ pub fn relative_url(page: &str, target: &str) -> String {
         .join("/")
 }
 
+/// The `src` that shows the picture `target` in `page`, where the source has
+/// `was`: just that when it names the same file, however it is written
+/// (`./a.png`, `a.png?v=1`, an unescaped name). It is no change then, and the
+/// `srcset` stays. `same` compares two paths.
+#[must_use]
+pub fn picture_url(
+    page: &str,
+    target: &str,
+    was: &str,
+    same: impl Fn(&str, &str) -> bool,
+) -> String {
+    match project_path(page, was) {
+        Some(path) if same(&path, target) => was.to_owned(),
+        _ => relative_url(page, target),
+    }
+}
+
 /// The project path of the file that `url` names in the page `page`: what
 /// [`relative_url`] was made from. None for one of another site, or one that is
 /// no file of the project.
@@ -788,6 +805,32 @@ mod tests {
             text_by_script: false,
             place: None,
         }
+    }
+
+    #[test]
+    fn the_picture_that_the_source_has_keeps_its_url() {
+        let url =
+            |page: &str, target: &str, was: &str| picture_url(page, target, was, |a, b| a == b);
+        for (was, target) in [
+            ("ảnh trà.png", "ảnh trà.png"),
+            ("./logo.png", "logo.png"),
+            ("logo.png?v=1", "logo.png"),
+            ("a%20b.png", "a b.png"),
+        ] {
+            assert_eq!(url("index.html", target, was), was);
+            assert_eq!(url("index.html", "mug.png", was), "mug.png");
+        }
+        assert_eq!(
+            url("p/x.html", "a/b c.png", "../a/b c.png?v=1"),
+            "../a/b c.png?v=1"
+        );
+        // Another folder, another site, none.
+        assert_eq!(url("p/x.html", "logo.png", "logo.png"), "../logo.png");
+        assert_eq!(
+            url("index.html", "logo.png", "https://a.example/logo.png"),
+            "logo.png"
+        );
+        assert_eq!(url("index.html", "logo.png", ""), "logo.png");
     }
 
     #[test]

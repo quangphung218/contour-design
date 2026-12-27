@@ -666,6 +666,12 @@ impl Manual {
         was.filter(|was| was != now)
     }
 
+    /// The `src` that the source has for the element picked.
+    pub(super) fn picture_before(self) -> String {
+        self.book
+            .with_value(|b| b.clean().map(|d| d.src.clone()).unwrap_or_default())
+    }
+
     /// The colours of the project's design system are known, or it has none.
     pub fn set_design(self, design: Option<DesignColors>) {
         self.design.set(design);

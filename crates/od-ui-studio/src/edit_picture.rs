@@ -67,7 +67,13 @@ pub(super) fn picture_field(ctx: StudioCtx, el: &ElementName) -> impl IntoView +
         let time =
             files.with_untracked(|f| f.iter().find(|(p, _)| *p == path).map_or(0.0, |(_, t)| *t));
         let picture = format!("{}?v={time:.0}", raw_url(ctx, &path));
-        let url = page.with_value(|page| mm::relative_url(page, &path));
+        // Asked at each press: a Save changes what the source has.
+        let url = {
+            let path = path.clone();
+            move || {
+                page.with_value(|page| mm::picture_url(page, &path, &m.picture_before(), same_name))
+            }
+        };
         let look = {
             let url = url.clone();
             el.with_value(|el| {
@@ -76,7 +82,7 @@ pub(super) fn picture_field(ctx: StudioCtx, el: &ElementName) -> impl IntoView +
                     ctx,
                     el,
                     move || on.get(),
-                    move |_| vec![(shows.clone(), vec![(PICTURE, url.clone())])],
+                    move |_| vec![(shows.clone(), vec![(PICTURE, url())])],
                 )
             })
         };
@@ -88,7 +94,7 @@ pub(super) fn picture_field(ctx: StudioCtx, el: &ElementName) -> impl IntoView +
                 on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur))
                 on:click=move |_| {
                     if !on.get_untracked() {
-                        ctx.choose_picture(url.clone());
+                        ctx.choose_picture(url());
                     } else {
                         m.preview.end();
                     }
