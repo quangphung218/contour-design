@@ -1,1 +1,0 @@
-- Show plain names in your language, such as Text colour, for the 14 style properties in Edit mode (#696).

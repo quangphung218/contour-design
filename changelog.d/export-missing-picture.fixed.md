@@ -1,2 +1,0 @@
-- Export a page although a picture, stylesheet, font, or script is missing, and name the missing files (#693).
-- Say in your language why an HTML, image, PDF, or PowerPoint export stopped (#693).

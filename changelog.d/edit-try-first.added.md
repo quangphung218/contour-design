@@ -1,1 +1,0 @@
-- See a colour, font or alignment on the page before you choose it, and set sizes and spaces on a ruler (#696).
