@@ -2186,8 +2186,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-kind { flex: 0 1 auto; min-width: min-content; display: grid; grid-template-columns: auto minmax(0, max-content); font-size: var(--text-base); font-weight: var(--weight-semibold); white-space: nowrap; }
 .strip-word { flex: none; }
 .strip-own-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-/* Near to the name it is of: that has a padding of its own. */
-.strip-in { flex: none; margin-inline: -2px -4px; color: var(--color-text-secondary); font-size: var(--text-sm); }
+/* 4 px between the words, with the padding of the names: two names and two "in"
+   just fit the longest languages in a window of 1360 px. */
+.strip-in { flex: none; margin-inline: -2px -6px; color: var(--color-text-secondary); font-size: var(--text-sm); }
+.strip-parent + .strip-in, .strip-parent + .strip-parents { margin-inline-start: -6px; }
 .strip-parent { flex: 0 1 auto; display: grid; grid-template-columns: auto minmax(0, max-content); min-width: min-content; height: 24px; padding: 0 var(--space-1); align-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); white-space: nowrap; text-decoration: underline; text-decoration-color: var(--color-border-strong, var(--color-border)); text-underline-offset: 3px; cursor: pointer; }
 .strip-parent:hover { background: var(--color-fill); color: var(--color-text); }
 .strip-parent:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -1px; }
@@ -2367,11 +2369,11 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-prop-value { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .strip-prop-value .input { flex: 1; min-width: 0; height: 28px; padding: 0 var(--space-1-5); font-family: var(--font-mono); font-size: var(--text-xs); }
 .strip-prop-note { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--space-1); }
-/* Beside open files: Save in few words leaves the kind its room. */
-/* Two names and two "in" have no room there in the longest languages. */
+/* No room for a second "in" in the longest languages. */
 @container preview (max-width: 900px) {
   .strip-in.strip-wide { display: none; }
 }
+/* Beside open files: Save in few words leaves the kind its room. */
 @container preview (max-width: 780px) {
   .strip-save .strip-sized.strip-wide { display: none; }
   .strip-save .strip-sized.strip-narrow { display: inline-grid; }

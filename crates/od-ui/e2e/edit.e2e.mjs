@@ -2366,7 +2366,8 @@ body{font:18px system-ui;margin:0;background:#fff}section{padding:20px 40px}.car
     // A picture or a box has no text of its own: no typing.
     await s.frame.locator('#pic').dblclick();
     await s.picked('img');
-    await s.id('manual-pictures').waitFor();
+    // The project has no picture: its row is hidden, and "Other" is there.
+    await s.id('manual-upload').waitFor();
     assert.equal(await s.frame.locator('[contenteditable]').count(), 0, 'typing in a picture');
     assert.equal(s.writes.length, 3);
   },
