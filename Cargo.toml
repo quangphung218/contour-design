@@ -52,27 +52,27 @@ criterion = { version = "0.8", default-features = false }
 flate2 = "1"
 fs4 = "1"
 futures-util = "0.3"
-hayro = { version = "0.9", default-features = false }
+hayro = { version = "0.10", default-features = false }
 hex = "0.4"
 http-body-util = "0.1"
 httpdate = "1"
 lol_html = "3"
-lopdf = { version = "0.47", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
 nix = { version = "0.32", default-features = false, features = ["signal", "process", "fs", "dir"] }
-notify = "8"
-notify-debouncer-full = "0.7"
+notify = "9"
+notify-debouncer-full = "0.8"
 png = "0.18"
 # Tests only (dev-dependency); `od_testkit::config` sets the run.
 proptest = { version = "1", default-features = false, features = ["std"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 rayon = "1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking"] }
 rmcp = { version = "3", default-features = false, features = ["server", "transport-io"] }
 # `renameatx_np`/`renameat2` with no `unsafe` of ours (od-fs, #523).
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
-rusqlite = { version = "0.43", features = ["bundled", "functions"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 semver = "1"
 # Version compare (`GET …/versions/diff`, #526): Myers with a deadline.
 similar = { version = "3", default-features = false, features = ["std", "text"] }
